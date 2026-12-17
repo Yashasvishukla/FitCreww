@@ -216,7 +216,7 @@ export async function recordEvaluationForUser(client: PrismaClient, tenantId: st
 
 export async function listEvaluationsForUser(client: PrismaClient, tenantId: string, userId: string, clientId: string) {
   return withTenant(client as never, tenantId, async (tx: Tx) => {
-    const { clientRecord } = await requireEvaluationClient(tx, tenantId, userId, clientId, 'read');
+    const { clientRecord } = await requireClientProgressAccess(tx, tenantId, userId, clientId, 'evaluation', 'read');
     const rows = await tx.evaluation.findMany({ where: { tenantId, clientId: clientRecord.id }, include: { photos: { select: { id: true, mediaAssetId: true, viewType: true, mediaAsset: { select: { status: true } } } } }, orderBy: { evaluatedAt: 'asc' } });
     const consent = await hasPhotoConsent(tx, clientRecord);
     return rows.map((row) => ({ id: row.id, type: row.type, evaluatedAt: row.evaluatedAt.toISOString(), measurements: row.measurements, postureNotes: row.postureNotes, deltas: row.deltas, photosRemoved: row.photos.some((photo) => photo.mediaAsset.status === 'removed'),
@@ -226,7 +226,7 @@ export async function listEvaluationsForUser(client: PrismaClient, tenantId: str
 
 export async function recordSatisfactionForUser(client: PrismaClient, tenantId: string, userId: string, input: SatisfactionInput) {
   return withTenant(client as never, tenantId, async (tx: Tx) => {
-    const { principal, clientRecord } = await requireEvaluationClient(tx, tenantId, userId, input.clientId, 'update');
+    const { principal, clientRecord } = await requireClientProgressAccess(tx, tenantId, userId, input.clientId, 'evaluation', 'update');
     if (!Number.isInteger(input.score) || input.score < 1 || input.score > 5) throw new ClientLifecycleError('Satisfaction score must be 1–5.');
     const config = await tx.tenantConfig.findUnique({ where: { tenantId } });
     return tx.satisfactionRecord.create({ data: { tenantId, clientId: clientRecord.id, capturedByPartyId: principal.partyId, mode: config?.satisfactionMode ?? 'per_session', score: input.score, comment: input.comment?.trim() || null } });
@@ -235,7 +235,7 @@ export async function recordSatisfactionForUser(client: PrismaClient, tenantId: 
 
 export async function recordNutritionForUser(client: PrismaClient, tenantId: string, userId: string, input: NutritionInput) {
   return withTenant(client as never, tenantId, async (tx: Tx) => {
-    const { principal, clientRecord } = await requireEvaluationClient(tx, tenantId, userId, input.clientId, 'update');
+    const { principal, clientRecord } = await requireClientProgressAccess(tx, tenantId, userId, input.clientId, 'nutrition', 'create');
     const foodName = input.foodName.trim();
     if (!foodName || foodName.length > 200) throw new ClientLifecycleError('Food name is required.');
     const servingGrams = input.servingGrams ?? parseServingGrams(input.quantityText) ?? undefined;
@@ -261,7 +261,7 @@ export async function recordNutritionForUser(client: PrismaClient, tenantId: str
 
 export async function listNutritionForUser(client: PrismaClient, tenantId: string, userId: string, clientId: string, date = plainToday()): Promise<NutritionDaySummary> {
   return withTenant(client as never, tenantId, async (tx: Tx) => {
-    const { clientRecord } = await requireEvaluationClient(tx, tenantId, userId, clientId, 'read');
+    const { clientRecord } = await requireClientProgressAccess(tx, tenantId, userId, clientId, 'nutrition', 'read');
     const start = parsePlainDate(date);
     const end = new Date(start.getTime() + 86400000);
     const rows = await tx.nutritionLog.findMany({ where: { tenantId, clientId: clientRecord.id, loggedAt: { gte: start, lt: end } }, orderBy: { loggedAt: 'desc' } });
@@ -279,7 +279,7 @@ export async function listNutritionForUser(client: PrismaClient, tenantId: strin
 /** Lightweight month summary for the nutrition calendar. */
 export async function listNutritionCalendarForUser(client: PrismaClient, tenantId: string, userId: string, clientId: string, month: string): Promise<NutritionCalendarDay[]> {
   return withTenant(client as never, tenantId, async (tx: Tx) => {
-    const { clientRecord } = await requireEvaluationClient(tx, tenantId, userId, clientId, 'read');
+    const { clientRecord } = await requireClientProgressAccess(tx, tenantId, userId, clientId, 'nutrition', 'read');
     if (!/^\d{4}-\d{2}$/.test(month)) throw new ClientLifecycleError('Nutrition month is invalid.');
     const start = new Date(`${month}-01T00:00:00.000Z`);
     if (Number.isNaN(start.getTime())) throw new ClientLifecycleError('Nutrition month is invalid.');
@@ -298,7 +298,7 @@ export async function listNutritionCalendarForUser(client: PrismaClient, tenantI
 /** Small date-range summary used by the seven-day nutrition history. */
 export async function listNutritionHistoryForUser(client: PrismaClient, tenantId: string, userId: string, clientId: string, from: string, to: string): Promise<NutritionCalendarDay[]> {
   return withTenant(client as never, tenantId, async (tx: Tx) => {
-    const { clientRecord } = await requireEvaluationClient(tx, tenantId, userId, clientId, 'read');
+    const { clientRecord } = await requireClientProgressAccess(tx, tenantId, userId, clientId, 'nutrition', 'read');
     const start = parsePlainDate(from);
     const end = new Date(parsePlainDate(to).getTime() + 86400000);
     if (end <= start || end.getTime() - start.getTime() > 32 * 86400000) throw new ClientLifecycleError('Nutrition history range is invalid.');
@@ -315,12 +315,27 @@ function validateMeasurements(measurements: Record<string, number>) { if (!Objec
 function parseDateTime(value: string) { const date = new Date(value); if (Number.isNaN(date.getTime())) throw new ClientLifecycleError('Evaluation date is invalid.'); return date; }
 function divideRoundHalfUp(numerator: bigint, denominator: bigint): bigint { return (numerator + denominator / 2n) / denominator; }
 function minorUnitsToAmount(value: bigint): string { return `${value / 100n}.${(value % 100n).toString().padStart(2, '0')}`; }
-async function requireEvaluationClient(tx: Tx, tenantId: string, userId: string, clientId: string, action: 'read' | 'update' = 'update') {
-  const principal = await resolvePrincipal(tx, tenantId, userId); if (!principal) throw new ClientLifecycleError('Forbidden.');
-  const clientRecord = await tx.client.findFirst({ where: { id: clientId }, include: { currentCoachAssignment: true } });
+async function requireClientProgressAccess(
+  tx: Tx, tenantId: string, userId: string, clientId: string,
+  type: 'evaluation' | 'nutrition', action: 'read' | 'update' | 'create',
+) {
+  const principal = await resolvePrincipal(tx, tenantId, userId);
+  if (!principal) throw new ClientLifecycleError('Forbidden.');
+  const clientRecord = await tx.client.findFirst({ where: { id: clientId, tenantId }, include: { currentCoachAssignment: true } });
   if (!clientRecord) throw new ClientLifecycleError('Forbidden.');
-  const isClientRead = action === 'read' && effectiveAssignments(principal).some((assignment) => assignment.role === 'Client' && assignment.scopeType === 'self');
-  if ((!isClientRead && !clientRecord.currentCoachAssignment) || !(await accessGateForPrincipal(tx, principal).can(principal, action, { type: 'evaluation', tenantId, clientId, ownerPartyId: clientRecord.partyId, coachPartyId: currentCoach(clientRecord.currentCoachAssignment, clientRecord.id), organizationId: clientRecord.organizationId ?? undefined } as never))) throw new ClientLifecycleError('Forbidden.');
+  const selfService = (action === 'read' || type === 'nutrition' && action === 'create') &&
+    clientRecord.partyId === principal.partyId &&
+    effectiveAssignments(principal).some((assignment) => assignment.role === 'Client' && assignment.scopeType === 'self');
+  if (!selfService && !clientRecord.currentCoachAssignment) throw new ClientLifecycleError('Forbidden.');
+  const allowed = await accessGateForPrincipal(tx, principal).can(principal, action, {
+    type,
+    tenantId,
+    clientId,
+    ownerPartyId: clientRecord.partyId,
+    coachPartyId: currentCoach(clientRecord.currentCoachAssignment, clientRecord.id),
+    organizationId: clientRecord.organizationId ?? undefined,
+  });
+  if (!allowed) throw new ClientLifecycleError('Forbidden.');
   return { principal, clientRecord };
 }
 

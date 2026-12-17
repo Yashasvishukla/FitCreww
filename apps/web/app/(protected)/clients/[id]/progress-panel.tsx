@@ -1,4 +1,67 @@
 'use client';
+
 import { useEffect, useState } from 'react';
-type Evaluation = { id: string; type: string; evaluatedAt: string; measurements: unknown; deltas: unknown; photos: { mediaAssetId: string; viewType: string }[] };
-export function ProgressPanel({ tenantId, initial }: { tenantId: string; clientId: string; initial: Evaluation[] }) { const [rows, setRows] = useState(initial); const [photoUrls, setPhotoUrls] = useState<Record<string,string>>({}); useEffect(() => { setRows(initial); }, [initial]); useEffect(() => { for (const photo of rows.flatMap((row) => row.photos)) fetch(`/api/media/${photo.mediaAssetId}?tenantId=${tenantId}`).then((r) => r.ok ? r.json() : null).then((v) => v?.url && setPhotoUrls((current) => ({ ...current, [photo.mediaAssetId]: v.url }))).catch(() => undefined); }, [rows, tenantId]); const points = rows.map((row) => Number((row.measurements as Record<string,unknown>)?.weight)).filter(Number.isFinite); const max = Math.max(...points, 1); return <><div className="progress-chart" aria-label="Weight progress chart"><svg viewBox="0 0 600 180" role="img">{points.length > 1 ? <polyline fill="none" stroke="currentColor" strokeWidth="3" points={points.map((value, i) => `${i * (580 / Math.max(points.length - 1, 1)) + 10},${165 - (value / max) * 140}`).join(' ')} /> : points.length ? <circle cx="300" cy={165 - (points[0]! / max) * 140} r="6" fill="currentColor" /> : null}</svg><p className="muted">{points.length ? `Weight trend · ${points.length} snapshot${points.length === 1 ? '' : 's'}` : 'Your weight trend will appear after the first baseline.'}</p></div><div className="photo-compare">{rows.slice(-2).flatMap((row) => row.photos).map((photo) => photoUrls[photo.mediaAssetId] ? <figure key={photo.mediaAssetId}><img src={photoUrls[photo.mediaAssetId]} alt="Progress evaluation" /><figcaption>{photo.viewType}</figcaption></figure> : null)}</div></>; }
+import type { listEvaluationsForUser } from '@fitcrew/db';
+
+type Evaluation = Awaited<ReturnType<typeof listEvaluationsForUser>>[number];
+
+export function ProgressPanel({ tenantId, initial }: { tenantId: string; initial: Evaluation[] }) {
+  const photos = initial.slice(-2).flatMap(row => row.photos);
+  const weights = initial.flatMap(row => {
+    const weight = (row.measurements as { weight?: number } | null)?.weight;
+    return typeof weight === 'number' && Number.isFinite(weight) ? [weight] : [];
+  });
+
+  return <>
+    <WeightTrend weights={weights} />
+    {photos.length > 0 && <div className="photo-compare">
+      {photos.map(photo => <ProgressPhoto key={photo.id} tenantId={tenantId} photo={photo} />)}
+    </div>}
+  </>;
+}
+
+function WeightTrend({ weights }: { weights: number[] }) {
+  const first = weights[0];
+  const last = weights.at(-1);
+  if (first === undefined || last === undefined) return <p className="muted">No weight recorded yet.</p>;
+  if (weights.length === 1) return <p className="muted">Starting weight {first} kg. Add another measurement to see the trend.</p>;
+
+  // Include half a kilogram of headroom and keep at least two kilograms on the scale.
+  const low = Math.max(0, Math.floor(Math.min(...weights) - 0.5));
+  const high = Math.max(low + 2, Math.ceil(Math.max(...weights) + 0.5));
+  const change = Number((last - first).toFixed(2));
+  const points = weights.map((weight, index) => {
+    const x = index * 600 / (weights.length - 1);
+    const y = 140 * (high - weight) / (high - low);
+    return x + ',' + y;
+  });
+
+  return <div className="weight-trend">
+    <div className="trend-caption">
+      <strong>{change === 0 ? 'No change' : (change > 0 ? '+' : '') + change + ' kg'}</strong>
+      <span>{weights.length} measurements</span>
+    </div>
+    <div className="trend-plot">
+      {[high, (high + low) / 2, low].map(tick => <span key={tick}>{tick}</span>)}
+      <svg viewBox="0 0 600 140" preserveAspectRatio="none" role="img"
+        aria-label={`Weight in kilograms, oldest to newest: ${weights.join(', ')}`}>
+        <polyline fill="none" stroke="currentColor" strokeWidth="3" strokeLinejoin="round"
+          vectorEffect="non-scaling-stroke" points={points.join(' ')} />
+      </svg>
+    </div>
+    <div className="trend-caption"><span>First · {first} kg</span><span>Latest · {last} kg</span></div>
+  </div>;
+}
+
+function ProgressPhoto({ tenantId, photo }: { tenantId: string; photo: Evaluation['photos'][number] }) {
+  const [url, setUrl] = useState('');
+  useEffect(() => {
+    const controller = new AbortController();
+    fetch(`/api/media/${photo.mediaAssetId}?tenantId=${encodeURIComponent(tenantId)}`, { signal: controller.signal })
+      .then(response => response.ok ? response.json() : null)
+      .then(result => { if (result?.url && !controller.signal.aborted) setUrl(result.url); })
+      .catch(() => undefined);
+    return () => controller.abort();
+  }, [tenantId, photo.mediaAssetId]);
+  return url ? <figure><img src={url} alt="Progress evaluation" /><figcaption>{photo.viewType}</figcaption></figure> : null;
+}

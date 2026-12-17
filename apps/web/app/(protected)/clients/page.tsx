@@ -46,7 +46,7 @@ export default async function ClientsPage({ searchParams }: { searchParams: { te
       </DirectoryHeading>
       <section className="surface directory-panel" aria-label="Clients">
           {loadError ? <AccessFallback tenantId={tenantId} eyebrow="Clients" title="Client workspace could not be loaded" message="Your account is signed in, but the client roster for this scope is unavailable. Ask an administrator to verify your coach or organization assignment." primaryHref="/dashboard" primaryLabel="Go to workspace" /> : clients.length === 0 ? <div className="client-empty-state"><strong>No clients yet</strong><p>{organizationAdmin ? 'Add a member or check your organization access.' : 'Add a client to set up their training schedule.'}</p></div> : (
-            <ClientList tenantId={tenantId} clients={clients} organizations={organizations.map((organization) => ({ id: organization.organizationId, name: organization.name }))} />
+            <ClientList tenantId={tenantId} clients={clients} showTrainingAction={hasRole(authorizedPrincipal, 'OwnerAdmin') || hasRole(authorizedPrincipal, 'Coach')} organizations={organizations.map((organization) => ({ id: organization.organizationId, name: organization.name }))} />
           )}
       </section>
     </main>
