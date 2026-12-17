@@ -19,3 +19,10 @@ Run against a production build (`pnpm --filter @fitcrew/web build && pnpm --filt
 - Focus indicators remain visible and reduced-motion preferences are respected.
 
 Browser automation is intentionally not checked in until a supported browser runner is available in CI; the matrix above is the release smoke test.
+
+## Role shortcuts
+
+- From Overview, open Add client and Log session on phone and desktop widths. Open an evaluation follow-up and check that the correct form appears above the client summary. A payout follow-up should open Earnings with the coach and reporting month selected.
+- From the organization dashboard, open a member record and check that the organization’s normal member controls are available.
+- From the roster, start a session for a named client. Check that the exercise picker opens for a new workout and a saved draft opens directly in the logger.
+- From My progress, save two items for the same meal. Check that the meal type carries over and both entries appear in the nutrition journal. Change dates in the journal and check that entries follow the selected date.

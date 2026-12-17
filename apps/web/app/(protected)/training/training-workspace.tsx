@@ -4,7 +4,7 @@ import { Icon } from "../../design";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { TrainingDashboard } from "@fitcrew/db";
 
-type Props = { initialClientId?: string; tenantId: string; dashboard: TrainingDashboard; canEdit: boolean; showWorkoutHistory: boolean };
+type Props = { initialClientId?: string; openLogger: boolean; tenantId: string; dashboard: TrainingDashboard; canEdit: boolean; showWorkoutHistory: boolean };
 type SetRow = {
   id: string;
   weight: string;
@@ -35,9 +35,9 @@ const setValidationMessage = (set: SetRow) =>
     ? "Enter a valid weight (0–1000 kg) and reps (0–999) before completing the set."
     : null;
 
-export function TrainingWorkspace({ initialClientId, tenantId, dashboard, canEdit, showWorkoutHistory }: Props) {
+export function TrainingWorkspace({ initialClientId, openLogger, tenantId, dashboard, canEdit, showWorkoutHistory }: Props) {
   if (!canEdit) return <ReadOnlyTrainingWorkspace sessions={dashboard.sessions} />;
-  return <EditableTrainingWorkspace initialClientId={initialClientId} tenantId={tenantId} dashboard={dashboard} showWorkoutHistory={showWorkoutHistory} />;
+  return <EditableTrainingWorkspace initialClientId={initialClientId} openLogger={openLogger} tenantId={tenantId} dashboard={dashboard} showWorkoutHistory={showWorkoutHistory} />;
 }
 
 function ReadOnlyTrainingWorkspace({ sessions }: { sessions: readonly SessionRow[] }) {
@@ -54,7 +54,7 @@ function ReadOnlyTrainingWorkspace({ sessions }: { sessions: readonly SessionRow
   );
 }
 
-function EditableTrainingWorkspace({ initialClientId, tenantId, dashboard, showWorkoutHistory }: Omit<Props, "canEdit">) {
+function EditableTrainingWorkspace({ initialClientId, openLogger, tenantId, dashboard, showWorkoutHistory }: Omit<Props, "canEdit">) {
   const [clientId, setClientId] = useState(
     dashboard.clients.find(client => client.clientId === initialClientId)?.clientId ?? dashboard.clients[0]?.clientId ?? "",
   );
@@ -79,6 +79,8 @@ function EditableTrainingWorkspace({ initialClientId, tenantId, dashboard, showW
   const [touchedFields, setTouchedFields] = useState<string[]>([]);
   const [globalHistoryOpen, setGlobalHistoryOpen] = useState(showWorkoutHistory);
   const [switching, setSwitching] = useState(false);
+  const [draftLoading, setDraftLoading] = useState(Boolean(clientId));
+  const startWithPicker = useRef(openLogger);
   const savedWorkout = useRef<WorkoutExercise[]>([]);
   const activeClient = workspace.clients.find(
     (client) => client.clientId === clientId,
@@ -121,24 +123,30 @@ function EditableTrainingWorkspace({ initialClientId, tenantId, dashboard, showW
     if (!clientId) return;
     let activeRequest = true;
     void fetch(`/api/training/draft?tenantId=${tenantId}&clientId=${clientId}`)
-      .then(async (response) =>
-        response.ok
-          ? ((await response.json()) as {
-              exercises?: WorkoutExercise[];
-              activeExerciseId?: string | null;
-            } | null)
-          : null,
-      )
+      .then(async (response) => {
+        if (!response.ok) throw new Error();
+        return (await response.json()) as {
+          exercises?: WorkoutExercise[];
+          activeExerciseId?: string | null;
+        } | null;
+      })
       .then((draft) => {
+        if (!activeRequest) return;
         const first = draft?.exercises?.[0];
-        if (activeRequest && first) {
+        if (first) {
           savedWorkout.current = draft.exercises ?? [];
           setWorkout(savedWorkout.current);
           setActiveId(draft.activeExerciseId ?? first.id);
           setStatus("Restored unfinished workout.");
+        } else if (startWithPicker.current) {
+          setPickerOpen(true);
         }
       }).catch(() => {
         if (activeRequest) setStatus("Couldn’t load your draft. Check your connection and refresh.");
+      }).finally(() => {
+        if (!activeRequest) return;
+        startWithPicker.current = false;
+        setDraftLoading(false);
       });
     return () => {
       activeRequest = false;
@@ -154,8 +162,10 @@ function EditableTrainingWorkspace({ initialClientId, tenantId, dashboard, showW
       );
       if (!response.ok) throw new Error();
       const data = (await response.json()) as TrainingDashboard;
+      setDraftLoading(true);
       setClientId(next);
       setWorkout([]);
+      savedWorkout.current = [];
       setActiveId("");
       setTab("log");
       setRunning(false);
@@ -414,7 +424,7 @@ function EditableTrainingWorkspace({ initialClientId, tenantId, dashboard, showW
         <div className="fitnotes-client">
           <label htmlFor="training-client">Client</label>
           <select
-            id="training-client" disabled={switching || finishState === "saving"}
+            id="training-client" disabled={draftLoading || switching || finishState === "saving"}
             value={clientId}
             onChange={(e) => void switchClient(e.target.value)}
           >
@@ -492,7 +502,7 @@ function EditableTrainingWorkspace({ initialClientId, tenantId, dashboard, showW
         </aside>}
         <section className="training-board">
           {!active ? (
-            clientId ? <EmptyBoard open={() => setPickerOpen(true)} /> : <section className="board-empty">
+            clientId ? <EmptyBoard loading={draftLoading || switching} open={() => setPickerOpen(true)} /> : <section className="board-empty">
               <h2>No clients yet</h2><a className="primary-button" href={`/clients?tenantId=${encodeURIComponent(tenantId)}&add=1`}>Add client</a>
             </section>
           ) : (
@@ -587,6 +597,7 @@ function EditableTrainingWorkspace({ initialClientId, tenantId, dashboard, showW
       {pickerOpen && (
         <Picker
           tenantId={tenantId}
+          clientName={activeClient?.name}
           query={query}
           setQuery={setQuery}
           exercises={filtered}
@@ -629,13 +640,12 @@ function TrainingVolumeHistory({ progress }: { progress: NonNullable<TrainingDas
     <div className="training-history-table"><div className="training-history-row training-history-head" aria-hidden="true"><span>Month</span><span>Sets</span><span>Reps</span><span>Sessions</span></div>{progress.months.map((month) => <div className="training-history-row" key={month.key}><strong>{month.label}</strong><span>{month.sets}</span><span>{month.reps}</span><span>{month.sessions}</span></div>)}</div>
   </section>;
 }
-function EmptyBoard({ open }: { open: () => void }) {
+function EmptyBoard({ loading, open }: { loading: boolean; open: () => void }) {
   return (
     <section className="board-empty">
       <div className="empty-mark"><Icon name="dumbbell" size={34} /></div>
       <h2>Start a workout</h2>
-      <p>Choose the first exercise for this session.</p>
-      <button onClick={open}><Icon name="plus" size={18} />Add exercise</button>
+      <button disabled={loading} onClick={open}><Icon name="plus" size={18} />{loading ? "Loading workout…" : "Add exercise"}</button>
     </section>
   );
 }
@@ -1035,6 +1045,7 @@ function GraphView({
 }
 function Picker({
   tenantId,
+  clientName,
   query,
   setQuery,
   exercises,
@@ -1043,6 +1054,7 @@ function Picker({
   close,
 }: {
   tenantId: string;
+  clientName?: string;
   query: string;
   setQuery: (v: string) => void;
   exercises: readonly {
@@ -1106,9 +1118,7 @@ function Picker({
         <header>
           <div>
             <h2>Add exercise</h2>
-            <p>
-              {isSearching ? "Matching exercises" : "Choose a muscle group"}
-            </p>
+            {clientName && <p>{clientName}</p>}
           </div>
           <button onClick={close} aria-label="Close">×</button>
         </header>

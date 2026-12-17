@@ -27,10 +27,20 @@ export async function getOwnerDashboard(client: PrismaClient, tenantId: string, 
       tx.trainingSession.findMany({ where: { tenantId, sessionDate: { gte: thirtyDaysAgo, lt: addDays(today, 1) } }, select: { id: true, clientId: true, sessionDate: true, startTime: true, client: { select: { party: { select: { displayName: true } } } } }, orderBy: [{ sessionDate: 'desc' }, { startTime: 'desc' }], take: 3 }),
       tx.trainingSession.findMany({ where: { tenantId, sessionDate: { gte: thirtyDaysAgo, lt: addDays(today, 1) } }, select: { clientId: true, sessionDate: true } }),
       tx.paymentRecord.findMany({ where: { tenantId, status: 'confirmed', confirmedAt: { gte: month } }, select: { amount: true } }),
-      tx.commissionAccrual.findMany({ where: { tenantId, settlementId: null }, select: { coachAssignmentId: true, coachAssignment: { select: { coachPartyId: true } }, coachPayableAmount: true } }),
+      tx.commissionAccrual.findMany({ where: { tenantId, settlementId: null }, select: { coachAssignment: { select: { coachPartyId: true } }, coachPayableAmount: true, payment: { select: { confirmedAt: true } } } }),
       tx.commissionAccrual.findMany({ where: { tenantId, payment: { status: 'confirmed', confirmedAt: { gte: earningsFrom, lt: earningsEndExclusive } } }, select: { commissionAmount: true } }),
       tx.commissionAccrual.findMany({ where: { tenantId, payment: { status: 'confirmed' } }, select: { commissionAmount: true } }),
-      tx.evaluationSchedule.findMany({ where: { tenantId, isActive: true, nextDueDate: { lte: today } }, select: { clientId: true, nextDueDate: true, client: { select: { party: { select: { displayName: true } } } } } }),
+      tx.evaluationSchedule.findMany({
+        where: { tenantId, isActive: true, nextDueDate: { lte: today } },
+        select: {
+          clientId: true,
+          nextDueDate: true,
+          client: { select: {
+            party: { select: { displayName: true } },
+            evaluations: { where: { type: 'baseline' }, select: { id: true }, take: 1 },
+          } },
+        },
+      }),
       tx.subscription.findMany({ where: { tenantId, status: 'active', endDate: { lt: today } }, select: { clientId: true, endDate: true, client: { select: { party: { select: { displayName: true } } } } } }),
       tx.party.findMany({ where: { tenantId, kind: 'person', status: 'active', roleAssignments: { some: { role: 'Coach', validTo: null } } }, select: { id: true, displayName: true } }),
       tx.organization.findMany({ where: { tenantId, status: 'active' }, include: { party: true }, orderBy: { party: { displayName: 'asc' } } }),
@@ -49,7 +59,27 @@ export async function getOwnerDashboard(client: PrismaClient, tenantId: string, 
     });
     const coachRows = coaches.map((coach) => { const roster = clients.filter((client) => assignmentByClient.get(client.id)?.coachPartyId === coach.id); const coachSessions = sessions.filter((session) => session.coachPartyId === coach.id); const payable = accruals.filter((accrual) => accrual.coachAssignment.coachPartyId === coach.id).reduce((sum, accrual) => sum + money(accrual.coachPayableAmount), 0); const scores = satisfaction.filter((row) => roster.some((client) => client.id === row.clientId)).map((row) => row.score); return { coachPartyId: coach.id, name: coach.displayName, activeClients: roster.length, sessionsThisWeek: coachSessions.length, outstandingPayable: payable, satisfaction: scores.length ? Math.round((scores.reduce((sum, score) => sum + score, 0) / scores.length) * 10) / 10 : null }; });
     const orgRows = organizations.map((organization) => { const members = clients.filter((client) => client.organizationId === organization.id); const coachIds = new Set(members.map((client) => assignmentByClient.get(client.id)?.coachPartyId).filter(Boolean)); return { organizationId: organization.id, name: organization.party.displayName, members: members.length, coaches: coachIds.size, agreementStatus: organization.status }; });
-    const exceptions = { lapsedSubscriptions: subscriptions.map((row) => ({ clientId: row.clientId, clientName: row.client.party.displayName, endDate: row.endDate.toISOString().slice(0, 10) })), overdueEvaluations: schedules.map((row) => ({ clientId: row.clientId, clientName: row.client.party.displayName, dueDate: row.nextDueDate.toISOString().slice(0, 10) })), inactiveClients: clients.filter((client) => !recentlyActiveClientIds.has(client.id)).map((client) => ({ clientId: client.id, clientName: client.party.displayName })), unsettledPayables: coachRows.filter((coach) => coach.outstandingPayable > 0).map((coach) => ({ coachPartyId: coach.coachPartyId, coachName: coach.name, amount: coach.outstandingPayable })) };
+    const payoutMonths = new Map<string, Map<string, Prisma.Decimal>>();
+    for (const accrual of accruals) {
+      if (!accrual.payment.confirmedAt) continue;
+      const coachId = accrual.coachAssignment.coachPartyId;
+      const monthKey = accrual.payment.confirmedAt.toISOString().slice(0, 7);
+      const amounts = payoutMonths.get(coachId) ?? new Map<string, Prisma.Decimal>();
+      amounts.set(monthKey, accrual.coachPayableAmount.plus(amounts.get(monthKey) ?? 0));
+      payoutMonths.set(coachId, amounts);
+    }
+    const unsettledPayables = coachRows.filter((coach) => coach.outstandingPayable > 0).map((coach) => {
+      const months = [...(payoutMonths.get(coach.coachPartyId) ?? [])];
+      const reportingMonth = months.filter(([, amount]) => amount.gt(0)).map(([key]) => key).sort().at(-1);
+      return { coachPartyId: coach.coachPartyId, coachName: coach.name, amount: coach.outstandingPayable, reportingMonth };
+    });
+    const overdueEvaluations = schedules.map((row) => ({
+      clientId: row.clientId,
+      clientName: row.client.party.displayName,
+      dueDate: row.nextDueDate.toISOString().slice(0, 10),
+      capture: row.client.evaluations.length ? 'check-in' : 'baseline',
+    }));
+    const exceptions = { lapsedSubscriptions: subscriptions.map((row) => ({ clientId: row.clientId, clientName: row.client.party.displayName, endDate: row.endDate.toISOString().slice(0, 10) })), overdueEvaluations, inactiveClients: clients.filter((client) => !recentlyActiveClientIds.has(client.id)).map((client) => ({ clientId: client.id, clientName: client.party.displayName })), unsettledPayables };
     const ownerEarningsForRange = ownerEarningsAccruals.reduce((sum, accrual) => sum + money(accrual.commissionAmount), 0);
     const ownerEarningsOverall = ownerEarningsOverallAccruals.reduce((sum, accrual) => sum + money(accrual.commissionAmount), 0);
     return { refreshedAt: now.toISOString(), period: { weekStarting: week.toISOString().slice(0, 10), monthStarting: month.toISOString().slice(0, 10), earningsFrom: earningsFrom.toISOString().slice(0, 10), earningsTo: earningsTo.toISOString().slice(0, 10) }, kpis: { activeClients: clients.length, sessionsThisWeek: sessions.length, revenueThisMonth: payments.reduce((sum, payment) => sum + money(payment.amount), 0), ownerEarningsForRange, ownerEarningsOverall, outstandingPayables: accruals.reduce((sum, accrual) => sum + money(accrual.coachPayableAmount), 0), evaluationsDue: schedules.length, activeOrganizations: organizations.length }, activity: { dailySessions, recentSessions: recentSessions.map((session) => ({ id: session.id, clientId: session.clientId, clientName: session.client.party.displayName, sessionDate: session.sessionDate.toISOString().slice(0, 10), startTime: session.startTime })) }, coaches: coachRows, organizations: orgRows, exceptions, drillDown: { clientCount: clientById.size } };

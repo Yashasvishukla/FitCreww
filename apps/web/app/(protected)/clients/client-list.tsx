@@ -9,7 +9,9 @@ type Organization = { id: string; name: string };
 const inr = new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', maximumFractionDigits: 0 });
 function shortDate(value: string) { return new Intl.DateTimeFormat('en-IN', { month: 'short', year: 'numeric' }).format(new Date(value)); }
 
-export function ClientList({ tenantId, clients, organizations }: { tenantId: string; clients: readonly Client[]; organizations: readonly Organization[] }) {
+export function ClientList({ tenantId, clients, organizations, showTrainingAction }: {
+  tenantId: string; clients: readonly Client[]; organizations: readonly Organization[]; showTrainingAction: boolean;
+}) {
   const [query, setQuery] = useState(''); const [stage, setStage] = useState('all'); const [page, setPage] = useState(1); const pageSize = 8;
   const stages = [...new Set(clients.map((client) => client.workflowState ?? 'enrollment'))];
   const filtered = useMemo(() => clients.filter((client) => `${client.name} ${client.email ?? ''} ${client.coachName ?? ''} ${client.workflowState ?? 'enrollment'}`.toLowerCase().includes(query.toLowerCase().trim()) && (stage === 'all' || (client.workflowState ?? 'enrollment') === stage)), [clients, query, stage]);
@@ -46,7 +48,9 @@ export function ClientList({ tenantId, clients, organizations }: { tenantId: str
     <span className="sr-only" role="status">{filtered.length} clients</span>
     {visible.length ? groups.map(group => {
       const billing = group.clients.some(client => client.photoConsent !== undefined);
-      return <section className="roster" key={group.id} aria-labelledby={'group-' + group.id} data-billing={billing}>
+      const trainingActions = showTrainingAction && billing;
+      return <section className="roster" key={group.id} aria-labelledby={'group-' + group.id}
+        data-billing={billing} data-training={trainingActions}>
         <div className="roster-grid roster-columns">
           <h2 id={'group-' + group.id}>{group.label}</h2>
           <span>Coach</span>
@@ -57,22 +61,30 @@ export function ClientList({ tenantId, clients, organizations }: { tenantId: str
           const plan = client.subscription;
           const monthly = plan?.billingCadence === 'monthly';
           const status = client.workflowState ?? 'enrollment';
-          return <Link className="roster-grid roster-item" key={client.clientId}
-            href={`/clients/${client.clientId}?tenantId=${encodeURIComponent(tenantId)}`}>
-            <span className="roster-person"><Initials name={client.name} />
-              <strong>{client.name}{client.email && <small>{client.email}</small>}</strong>
-            </span>
-            <span className="roster-coach"><span className="compact-label">Coach · </span>{client.coachName ?? 'Unassigned'}</span>
-            {client.photoConsent !== undefined && <>
-              <span className="roster-plan">{plan ? <>{plan.durationMonths} month{plan.durationMonths === 1 ? '' : 's'}<small>Ends {shortDate(plan.endDate)}</small></> : 'No active plan'}</span>
-              <span className="roster-price">{plan ? <>{inr.format(Number(monthly ? plan.installmentAmount : plan.totalContractValue))}<small>{monthly ? 'Monthly' : 'Upfront'}</small></> : '—'}</span>
-              <span className="roster-due">{plan ? <>{inr.format(Number(plan.remainingBalance))}<small><span className="compact-label">Balance · </span>{plan.remainingInstallments} left</small></> : '—'}</span>
-            </>}
-            <span className="roster-stage"><span data-stage={status}>{status}</span>
-              {client.photoConsent && <small>Photo consent</small>}
-            </span>
-            <Icon name="right" size={17} />
-          </Link>;
+          const profile = `/clients/${client.clientId}?tenantId=${encodeURIComponent(tenantId)}`;
+          const training = '/training?' + new URLSearchParams({ tenantId, clientId: client.clientId, log: '1' });
+          return <div className="roster-entry" key={client.clientId}>
+            <Link className="roster-grid roster-item" href={profile}>
+              <span className="roster-person"><Initials name={client.name} />
+                <strong>{client.name}{client.email && <small>{client.email}</small>}</strong>
+              </span>
+              <span className="roster-coach"><span className="compact-label">Coach · </span>{client.coachName ?? 'Unassigned'}</span>
+              {client.photoConsent !== undefined && <>
+                <span className="roster-plan">{plan ? <>{plan.durationMonths} month{plan.durationMonths === 1 ? '' : 's'}<small>Ends {shortDate(plan.endDate)}</small></> : 'No active plan'}</span>
+                <span className="roster-price">{plan ? <>{inr.format(Number(monthly ? plan.installmentAmount : plan.totalContractValue))}<small>{monthly ? 'Monthly' : 'Upfront'}</small></> : '—'}</span>
+                <span className="roster-due">{plan ? <>{inr.format(Number(plan.remainingBalance))}<small><span className="compact-label">Balance · </span>{plan.remainingInstallments} left</small></> : '—'}</span>
+              </>}
+              <span className="roster-stage"><span data-stage={status}>{status}</span>
+                {client.photoConsent && <small>Photo consent</small>}
+              </span>
+              <Icon name="right" size={17} />
+            </Link>
+            {trainingActions && <Link href={training} className="secondary-button roster-log"
+              aria-label={`Log session for ${client.name}`}>
+              <Icon name="dumbbell" size={17} />
+              <span>Log<span className="roster-log-detail"> session</span></span>
+            </Link>}
+          </div>;
         })}
       </section>;
     }) : <div className="client-empty-state">

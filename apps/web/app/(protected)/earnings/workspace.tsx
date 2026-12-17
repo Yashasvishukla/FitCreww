@@ -1,6 +1,7 @@
 'use client';
 
 import { useState, type FormEvent } from 'react';
+import Link from 'next/link';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 
 type Payable = { coachPartyId: string; coachName: string; amount: string; accrualCount: number; periodStart: string | null; periodEnd: string | null; settleable: boolean };
@@ -14,7 +15,9 @@ const amountOf = (value: string) => Number(value) || 0;
 const valueOf = (form: FormData, name: string) => String(form.get(name) ?? '').trim();
 const periodFor = (payable: Payable | undefined) => ({ periodStart: payable?.periodStart ?? '', periodEnd: payable?.periodEnd ?? '' });
 
-export function EarningsWorkspace({ tenantId, initial }: { tenantId: string; initial: Data }) {
+export function EarningsWorkspace({ tenantId, initial, initialCoachPartyId }: {
+  tenantId: string; initial: Data; initialCoachPartyId?: string;
+}) {
   const router = useRouter();
   const pathname = usePathname();
   const searchParams = useSearchParams();
@@ -23,8 +26,10 @@ export function EarningsWorkspace({ tenantId, initial }: { tenantId: string; ini
   const [actionStates, setActionStates] = useState<Record<string, ActionState>>({});
   const [busy, setBusy] = useState(false);
   const [selectedSettlementId, setSelectedSettlementId] = useState<string | null>(null);
-  const [selectedCoachPartyId, setSelectedCoachPartyId] = useState(initial.payables.find((payable) => payable.settleable)?.coachPartyId ?? '');
-  const [payoutPeriod, setPayoutPeriod] = useState(() => periodFor(initial.payables.find((payable) => payable.settleable)));
+  const [selectedCoachPartyId, setSelectedCoachPartyId] = useState(
+    initialCoachPartyId ?? initial.payables.find((payable) => payable.settleable)?.coachPartyId ?? '',
+  );
+  const [customPeriod, setCustomPeriod] = useState<ReturnType<typeof periodFor> | null>(null);
   const totalPayable = initial.payables.reduce((sum, payable) => sum + amountOf(payable.amount), 0);
   const readyPayables = initial.payables.filter((payable) => payable.settleable);
   const openAccruals = initial.accruals.filter((row) => !row.settled);
@@ -32,7 +37,10 @@ export function EarningsWorkspace({ tenantId, initial }: { tenantId: string; ini
   const draftSettlements = initial.settlements.filter((settlement) => settlement.status === 'draft');
   const selectedSettlement = initial.settlements.find((settlement) => settlement.id === selectedSettlementId);
   const traceableAccruals = selectedSettlementId ? initial.accruals.filter((accrual) => accrual.settlementId === selectedSettlementId) : initial.accruals;
-  const selectedPayable = readyPayables.find((payable) => payable.coachPartyId === selectedCoachPartyId) ?? readyPayables[0];
+  const requestedPayable = readyPayables.find((payable) => payable.coachPartyId === selectedCoachPartyId);
+  const requestedPayoutUnavailable = !!initialCoachPartyId && selectedCoachPartyId === initialCoachPartyId && !requestedPayable;
+  const selectedPayable = requestedPayoutUnavailable ? undefined : requestedPayable ?? readyPayables[0];
+  const payoutPeriod = selectedPayable?.coachPartyId === selectedCoachPartyId && customPeriod ? customPeriod : periodFor(selectedPayable);
   const coachGrossEarnings = initial.accruals.reduce((sum, accrual) => sum + amountOf(accrual.gross), 0);
   const coachCommission = initial.accruals.reduce((sum, accrual) => sum + amountOf(accrual.commission), 0);
   const coachNetEarnings = initial.accruals.reduce((sum, accrual) => sum + amountOf(accrual.net), 0);
@@ -137,16 +145,21 @@ export function EarningsWorkspace({ tenantId, initial }: { tenantId: string; ini
       </section>
 
       <div className="owner-payout-flow">
-        <section className="surface owner-payout-card">
+        <section id="prepare-payout" className="surface owner-payout-card">
           <div className="owner-payout-card-heading"><div><p className="eyebrow">Step 1</p><h2>Prepare a coach payout</h2><p className="muted">Payouts include confirmed client payments.</p></div>{selectedPayable ? <div className="owner-payout-amount"><span>Available now</span><strong>{inr.format(amountOf(selectedPayable.amount))}</strong><small>{selectedPayable.accrualCount} confirmed earning{selectedPayable.accrualCount === 1 ? '' : 's'}</small></div> : null}</div>
+          {requestedPayoutUnavailable ? <div>
+            <p className="muted" role="status">The selected coach has no payout to prepare for {initial.reportingPeriod.label}.</p>
+            <Link className="secondary-button" href={'/earnings?' + new URLSearchParams({ tenantId, month: initial.reportingPeriod.key })}>View all payouts</Link>
+          </div> : (
           <form className="finance-form owner-payout-form" onSubmit={create} noValidate>
-            <label><span>Coach and payable amount</span><select name="coachPartyId" required value={selectedCoachPartyId} {...invalidProps('coachPartyId')} onChange={(event) => { const coachPartyId = event.currentTarget.value; setSelectedCoachPartyId(coachPartyId); setPayoutPeriod(periodFor(readyPayables.find((payable) => payable.coachPartyId === coachPartyId))); clearField('coachPartyId'); }}>{readyPayables.length ? readyPayables.map((row) => <option key={row.coachPartyId} value={row.coachPartyId}>{row.coachName} — {inr.format(amountOf(row.amount))} available</option>) : <option value="">No coach is ready to settle</option>}</select><FieldError id="coachPartyId-error" message={fieldErrors.coachPartyId} /></label>
+            <label><span>Coach and payable amount</span><select name="coachPartyId" required value={selectedPayable?.coachPartyId ?? ''} {...invalidProps('coachPartyId')} onChange={(event) => { const coachPartyId = event.currentTarget.value; setSelectedCoachPartyId(coachPartyId); setCustomPeriod(null); clearField('coachPartyId'); }}>{readyPayables.length ? readyPayables.map((row) => <option key={row.coachPartyId} value={row.coachPartyId}>{row.coachName} — {inr.format(amountOf(row.amount))} available</option>) : <option value="">No coach is ready to settle</option>}</select><FieldError id="coachPartyId-error" message={fieldErrors.coachPartyId} /></label>
             <label><span>Payment method</span><select name="method" {...invalidProps('method')}><option value="upi">UPI</option><option value="qr">QR</option><option value="phone">Phone</option><option value="other">Other</option></select><FieldError id="method-error" message={fieldErrors.method} /></label>
-            <label><span>Earnings from</span><input name="periodStart" type="date" required value={payoutPeriod.periodStart} {...invalidProps('periodStart')} onChange={(event) => { setPayoutPeriod((period) => ({ ...period, periodStart: event.currentTarget.value })); clearField('periodStart'); }} /><FieldError id="periodStart-error" message={fieldErrors.periodStart} /></label>
-            <label><span>Earnings to</span><input name="periodEnd" type="date" required value={payoutPeriod.periodEnd} {...invalidProps('periodEnd')} onChange={(event) => { setPayoutPeriod((period) => ({ ...period, periodEnd: event.currentTarget.value })); clearField('periodEnd'); }} /><FieldError id="periodEnd-error" message={fieldErrors.periodEnd} /></label>
+            <label><span>Earnings from</span><input name="periodStart" type="date" required value={payoutPeriod.periodStart} {...invalidProps('periodStart')} onChange={(event) => { setSelectedCoachPartyId(selectedPayable?.coachPartyId ?? ''); setCustomPeriod({ ...payoutPeriod, periodStart: event.currentTarget.value }); clearField('periodStart'); }} /><FieldError id="periodStart-error" message={fieldErrors.periodStart} /></label>
+            <label><span>Earnings to</span><input name="periodEnd" type="date" required value={payoutPeriod.periodEnd} {...invalidProps('periodEnd')} onChange={(event) => { setSelectedCoachPartyId(selectedPayable?.coachPartyId ?? ''); setCustomPeriod({ ...payoutPeriod, periodEnd: event.currentTarget.value }); clearField('periodEnd'); }} /><FieldError id="periodEnd-error" message={fieldErrors.periodEnd} /></label>
             <p className="payout-period-hint">Adjust the dates if you need a different payout period.</p>
             <button className="primary-button" disabled={busy || !readyPayables.length} data-state={stateOf('create-settlement')} aria-busy={stateOf('create-settlement') === 'submitting'}>{stateOf('create-settlement') === 'submitting' ? 'Preparing payout' : 'Prepare payout'}</button>
           </form>
+          )}
         </section>
 
         <aside className="surface owner-confirmation-card">

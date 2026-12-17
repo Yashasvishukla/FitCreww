@@ -2,8 +2,8 @@
 
 import { useEffect, useRef, useState } from 'react';
 
-export function Dropdown({ trigger, label, children, primary }: {
-  trigger: React.ReactNode; label: string; children: React.ReactNode; primary?: boolean;
+export function Dropdown({ trigger, label, children, buttonClassName = 'account-trigger' }: {
+  trigger: React.ReactNode; label: string; children: React.ReactNode; buttonClassName?: string;
 }) {
   const [open, setOpen] = useState(false);
   const root = useRef<HTMLDivElement>(null);
@@ -22,7 +22,7 @@ export function Dropdown({ trigger, label, children, primary }: {
     onBlur={e => { if (!e.currentTarget.contains(e.relatedTarget)) setOpen(false); }}
     onKeyDown={e => { if (e.key === 'Escape') { setOpen(false); button.current?.focus(); } }}>
     <button ref={button} type="button" aria-expanded={open} aria-label={label} onClick={() => setOpen(!open)}
-      className={primary ? 'primary-button' : 'account-trigger'}>{trigger}</button>
+      className={buttonClassName}>{trigger}</button>
     {open && <div className="dropdown-items" onClick={e => {
       if ((e.target as Element).closest('a')) setOpen(false);
     }}>{children}</div>}

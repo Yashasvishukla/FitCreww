@@ -1,3 +1,4 @@
+.overview-date-short { display: none; }
 .overview { --gap: 20px; display: grid; gap: var(--gap); }
 .stats, .dashboard-summary { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--gap, 18px); }
 .dashboard-summary { margin-block: 20px; }
@@ -29,6 +30,10 @@
 .symbol.orange { color: #d8750b; background: #fff2de; }
 .symbol.rose { color: #e04e59; background: #ffedee; }
 .overview-row { display: grid; grid-template-columns: minmax(0, 1.65fr) minmax(364px, 1fr); gap: var(--gap); }
+@media (min-width: 821px) {
+  .overview-priorities .task-panel { grid-column: 2; grid-row: 1; }
+  .overview-priorities .activity-panel { grid-column: 1; grid-row: 1; }
+}
 .team-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .summary-panel { display: flex; flex-direction: column; padding: 20px 26px 12px; }
 .panel-title { display: flex; align-items: center; justify-content: space-between; min-height: 44px; gap: 8px; }
@@ -137,3 +142,11 @@
 .dashboard-page.workspace-picker { max-width: 630px; padding-top: 7vh; }
 .workspace-picker .summary-row > svg { margin-left: auto; }
 .workspace-picker form { margin-top: 20px; }
+
+@media (max-width: 700px) {
+  .overview-date-full { display: none; }
+  .overview-date-short { display: inline; }
+  .overview-title .page-actions { flex-wrap: wrap; gap: 8px; }
+  .overview-title .page-actions > .secondary-button { display: inline-flex; }
+  .overview-priorities .task-row { min-height: 48px; padding-block: 6px; }
+}

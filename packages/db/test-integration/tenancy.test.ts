@@ -10,7 +10,7 @@ import { memberFixture } from './members.js';
 import { checkSessions } from './session-checks.js';
 import {
   getClientForUser, getMoneyWorkspaceForUser, getPrincipalForUser, listClientPageForUser, listEvaluationsForUser,
-  listNutritionForUser, listTrainingDashboardForUser, reassignClientCoachForUser,
+  listNutritionForUser, listTrainingDashboardForUser, reassignClientCoachForUser, recordNutritionForUser,
 } from '../src/index.js';
 import { MemoryPrivateBlobStorage, mintClientPhotoReadUrl, readClientPhoto, uploadClientPhoto, withdrawPhotoConsent } from '../src/media-pipeline.js';
 
@@ -682,6 +682,22 @@ describe('tenancy core RLS', () => {
     await adminPrisma.clientCoachAssignment.updateMany({ where: { clientId: second }, data: { coachPartyId: partnerParty } });
     expect((await listTrainingDashboardForUser(appPrisma, tenantId, partner)).clients.map((c) => c.clientId)).toEqual([second]);
     await expect(listEvaluationsForUser(appPrisma, tenantId, partner, first)).rejects.toThrow('Forbidden');
+  });
+
+  it('allows clients to log meals in their own journal within the existing role scopes', async () => {
+    const { tenantId, coach, partner, first, second, member } = await memberFixture(adminPrisma, appPrisma);
+    const input = { clientId: first, foodName: 'Oats', mealType: 'breakfast' as const, nutrition: { calories: 150 } };
+
+    const entry = await recordNutritionForUser(appPrisma, tenantId, member.id, input);
+    expect((await listNutritionForUser(appPrisma, tenantId, member.id, first)).entries).toEqual([
+      expect.objectContaining({ id: entry.id, calories: 150 }),
+    ]);
+    await expect(recordNutritionForUser(appPrisma, tenantId, coach, input)).resolves.toHaveProperty('id');
+    await expect(recordNutritionForUser(appPrisma, tenantId, member.id, { ...input, clientId: second })).rejects.toThrow('Forbidden');
+    await expect(recordNutritionForUser(appPrisma, tenantId, partner, input)).rejects.toThrow('Forbidden');
+    await expect(recordBaselineForUser(appPrisma, tenantId, member.id, {
+      clientId: first, measurements: { weight: 70 }, postureNotes: '',
+    })).rejects.toThrow('Forbidden');
   });
 
   it('checks progress consent again for existing photo links, blocks capture, and retries deletion without restoring access', async () => {

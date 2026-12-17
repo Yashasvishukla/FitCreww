@@ -1,7 +1,7 @@
-import Link from 'next/link';
 import { listEvaluationsForUser, listTrainingDashboardForUser, prisma } from '@fitcrew/db';
 import { WithdrawPhotos } from './clients/withdraw-photos';
 import { NetworkNav } from './network-nav';
+import { QuickMeal } from './quick-meal';
 
 export async function ClientHome({ tenantId, userId, clientId, name, photoConsent, pendingPhotoDeletion }: { photoConsent?: boolean; pendingPhotoDeletion?: boolean; tenantId: string; userId: string; clientId: string; name: string }) {
   const [dashboard, evaluations] = await Promise.all([
@@ -11,8 +11,8 @@ export async function ClientHome({ tenantId, userId, clientId, name, photoConsen
   const plan = dashboard.currentPlan;
   return <main className="dashboard-page client-home">
     <NetworkNav tenantId={tenantId} />
-    <header className="page-title"><h1>Welcome, {name}</h1>
-      <Link className="primary-button" href={`/nutrition?tenantId=${encodeURIComponent(tenantId)}&clientId=${encodeURIComponent(clientId)}`}>Log a meal</Link>
+    <header className="page-title"><div><h1>My progress</h1><p>{name}</p></div>
+      <QuickMeal tenantId={tenantId} clientId={clientId} />
     </header>
     {(photoConsent || pendingPhotoDeletion) &&
       <WithdrawPhotos tenantId={tenantId} clientId={clientId} granted={!!photoConsent} />}

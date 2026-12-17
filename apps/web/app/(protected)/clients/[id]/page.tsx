@@ -13,7 +13,7 @@ import { AccessFallback } from '../../access-fallback';
 
 type Evaluation = Awaited<ReturnType<typeof listEvaluationsForUser>>[number];
 
-export default async function ClientIntakePage({ params, searchParams }: { params: { id: string }; searchParams: { tenantId?: string } }) {
+export default async function ClientIntakePage({ params, searchParams }: { params: { id: string }; searchParams: { tenantId?: string; capture?: string } }) {
   const session = await auth();
   if (!session?.user?.id) return null;
   const tenantId = requireTenantContext(searchParams.tenantId);
@@ -49,6 +49,28 @@ export default async function ClientIntakePage({ params, searchParams }: { param
   const checkIns = evaluations.filter((evaluation) => evaluation.type !== 'baseline');
   const nutritionHref = `/nutrition?tenantId=${encodeURIComponent(tenantId)}&clientId=${encodeURIComponent(params.id)}`;
 
+  const captureBaseline = searchParams.capture === 'baseline';
+  const captureCheckIn = searchParams.capture === 'check-in';
+  const baselineForm = (
+    <section id="baseline" className="surface client-capture-section">
+      <div className="client-capture-intro">
+        <h2>{baseline ? 'Update baseline' : 'Record baseline'}</h2>
+        <p className="muted">Use the same scale and time of day for each measurement.</p>
+        {!client.photoConsent && <p className="client-consent-note">Photos require the client’s consent.</p>}
+      </div>
+      <BaselineForm tenantId={tenantId} clientId={params.id} photoConsent={client.photoConsent} />
+    </section>
+  );
+  const checkInForm = (
+    <section id="check-in" className="surface client-capture-section">
+      <div className="client-capture-intro">
+        <h2>Record check-in</h2>
+        <p className="muted">Compare today’s measurements with the previous evaluation.</p>
+      </div>
+      <EvaluationForm tenantId={tenantId} clientId={params.id} photoConsent={client.photoConsent} />
+    </section>
+  );
+
   return <main className="dashboard-page client-progress-page">
     <NetworkNav tenantId={tenantId} />
     <header className="page-title record-title">
@@ -62,6 +84,7 @@ export default async function ClientIntakePage({ params, searchParams }: { param
         <a className="primary-button" href={baseline ? '#check-in' : '#baseline'}>{baseline ? 'Record check-in' : 'Record baseline'}</a>
       </div>
     </header>
+    {captureBaseline ? baselineForm : captureCheckIn ? checkInForm : null}
     <div className="client-progress-metrics" aria-label="Client progress summary"><div><span>Today’s intake</span><strong>{nutrition.totals.calories}</strong><small>kcal · {nutrition.entries.length} items</small></div><div><span>Latest weight</span><strong>{measurement(latest, 'weight') ?? '—'}</strong><small>{latest ? `recorded ${formatShortDate(latest.evaluatedAt)}` : 'No record'}</small></div><div><span>Check-ins</span><strong>{checkIns.length}</strong><small>{baseline ? 'Recorded' : 'No baseline'}</small></div></div>
     <div className="client-progress-layout">
       <div className="client-progress-main">
@@ -77,8 +100,8 @@ export default async function ClientIntakePage({ params, searchParams }: { param
       </aside>
     </div>
 
-    <section id="baseline" className="surface client-capture-section"><div className="client-capture-intro"><p className="eyebrow">{baseline ? 'Baseline on file' : 'Step 1 · Baseline'}</p><h2>{baseline ? 'Refresh the starting record' : 'Capture the starting point'}</h2><p className="muted">Use consistent conditions—same time of day, scale, and method—so future comparisons are useful.</p>{!client.photoConsent ? <p className="client-consent-note">Progress photos are off until the client grants photo consent.</p> : null}</div><BaselineForm tenantId={tenantId} clientId={params.id} photoConsent={client.photoConsent} /></section>
-    <section id="check-in" className="surface client-capture-section"><div className="client-capture-intro"><p className="eyebrow">Step 2 · Check-in</p><h2>Record today’s progress</h2><p className="muted">Compare today’s measurements with the previous evaluation.</p></div><EvaluationForm tenantId={tenantId} clientId={params.id} photoConsent={client.photoConsent} /></section>
+    {!captureBaseline && baselineForm}
+    {!captureCheckIn && checkInForm}
     <section className="surface client-feedback-section"><div><p className="eyebrow">Client voice</p><h2>How did this session feel?</h2><p className="muted">Capture feedback while it is still fresh.</p></div><SatisfactionForm tenantId={tenantId} clientId={params.id} /></section>
   </main>;
 }

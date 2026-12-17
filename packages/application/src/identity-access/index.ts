@@ -14,6 +14,7 @@ export type AccessResourceType =
   | 'session'
   | 'plan'
   | 'evaluation'
+  | 'nutrition'
   | 'photo'
   | 'engagement'
   | 'organization'
@@ -73,6 +74,7 @@ const COACH_RESOURCES = new Set<AccessResourceType>([
   'session',
   'plan',
   'evaluation',
+  'nutrition',
   'photo',
   'accrual',
   'payslip',
@@ -137,6 +139,11 @@ export function canAccess(
     }
 
     if (assignment.role === 'Client' && assignment.scopeType === 'self') {
+      if (resource.type === 'nutrition') {
+        return (action === 'read' || action === 'create') &&
+          resource.ownerPartyId === principal.partyId &&
+          (assignment.scopeId === null || assignment.scopeId === resource.clientId);
+      }
       return action === 'read'
         && (resource.type === 'session' || resource.type === 'plan' || resource.type === 'evaluation' || resource.type === 'photo')
         && resource.ownerPartyId === principal.partyId;
