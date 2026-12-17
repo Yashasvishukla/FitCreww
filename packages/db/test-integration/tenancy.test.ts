@@ -2,14 +2,14 @@ import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { Prisma, PrismaClient } from '@prisma/client';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { accessGateForPrincipal, assignCoachToOrganizationForUser, confirmPaymentForUser, confirmSettlementForUser, consumeInvite, createInviteForPrincipal, createOrganizationAndInviteForUser, createSettlementForUser, deletePayoutHandleForUser, downloadPayslipForUser, enrollClientForUser, getEarningsForUser, getOrgDashboardForUser, listAssignableCoachesForUser, listClientsForUser, listOrganizationsForUser, PrismaLedgerRepository, recordBaselineForUser, recordClientPaymentForUser, recordOrganizationPaymentForUser, reverseClientPaymentForUser, savePayoutHandleForUser, updatePayoutHandleForUser, updateRefundClawbackRateForUser, withTenant } from '../src/index.js';
 import { ConsoleEmailAdapter, createAccessGate, postLedgerEntry } from '@fitcrew/application';
 import sharp from 'sharp';
 import { memberFixture } from './members.js';
 import { checkSessions } from './session-checks.js';
 import {
-  getClientForUser, getMoneyWorkspaceForUser, getPrincipalForUser, listClientPageForUser, listEvaluationsForUser,
+  confirmRazorpayPaymentForUser, createRazorpayOrderForUser, getClientForUser, getMoneyWorkspaceForUser, getPrincipalForUser, listClientPageForUser, listEvaluationsForUser,
   listNutritionForUser, listTrainingDashboardForUser, reassignClientCoachForUser,
 } from '../src/index.js';
 import { MemoryPrivateBlobStorage, mintClientPhotoReadUrl, readClientPhoto, uploadClientPhoto, withdrawPhotoConsent } from '../src/media-pipeline.js';
@@ -155,6 +155,97 @@ describe('tenancy core RLS', () => {
       });
       return tx.$executeRaw`SET CONSTRAINTS ledger_line_balance_check IMMEDIATE`;
     })).rejects.toThrow(/balance to zero/);
+  });
+
+  it('collects and resumes the third installment during its billing period', async () => {
+    const { tenantId, owner, coach, first } = await memberFixture(adminPrisma, appPrisma);
+    const { id: subscriptionId } = await withTenant(appPrisma, tenantId, (tx) =>
+      tx.subscription.findFirstOrThrow({ where: { clientId: first } }));
+    const now = new Date();
+    await adminPrisma.subscription.update({ where: { id: subscriptionId }, data: {
+      startDate: new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 2, 1)),
+      endDate: new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 0)),
+    } });
+    for (const installmentNumber of [1, 2]) {
+      const { id } = await recordClientPaymentForUser(appPrisma, tenantId, owner, { subscriptionId, installmentNumber, method: 'upi' });
+      await confirmPaymentForUser(appPrisma, tenantId, owner, { paymentId: id, utr: `INSTALLMENT${installmentNumber}` });
+    }
+
+    const collection = async () => (await getMoneyWorkspaceForUser(appPrisma, tenantId, coach)).collectionsDue.find((row) => row.id === subscriptionId);
+    const third = await collection();
+    expect(third).toMatchObject({ installmentNumber: 3, paymentStatus: 'unpaid', upcoming: false, overdue: false, canCollect: true, price: '1166.66' });
+
+    const checkout = (installmentNumber: number) => createRazorpayOrderForUser(appPrisma, tenantId, coach, { kind: 'client', subscriptionId, installmentNumber });
+    vi.stubEnv('PAYMENT_GATEWAY_MODE', 'mock');
+    try {
+      await expect(checkout(2)).rejects.toThrow('This installment is no longer available.');
+      const order = await checkout(3);
+      expect(order.amountMinor).toBe(116_666);
+      expect(await collection()).toMatchObject({ installmentNumber: 3, paymentStatus: 'pending', canCollect: true });
+      const retry = await checkout(3);
+      expect(retry).toMatchObject({ paymentId: order.paymentId, orderId: order.orderId, checkoutMode: 'mock' });
+      const confirmation = retry.mockConfirmation!;
+      await expect(confirmRazorpayPaymentForUser(appPrisma, tenantId, coach, {
+        paymentId: retry.paymentId, razorpayOrderId: retry.orderId, ...confirmation,
+      })).resolves.toMatchObject({ id: order.paymentId, status: 'confirmed' });
+      await expect(checkout(3)).rejects.toThrow('This installment is no longer available.');
+      expect(await withTenant(appPrisma, tenantId, (tx) => tx.paymentRecord.count({ where: { subscriptionId } }))).toBe(3);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it('opens installment four at its scheduled start and keeps earlier installments payable', async () => {
+    vi.setSystemTime(new Date('2026-12-17T12:00:00Z'));
+    vi.stubEnv('PAYMENT_GATEWAY_MODE', 'mock');
+    try {
+      const { tenantId, owner, coach, coachParty, y } = await memberFixture(adminPrisma, appPrisma);
+      const { clientId } = await enrollClientForUser(appPrisma, tenantId, owner, {
+        name: 'Monthly client', price: '6000', coachPartyId: coachParty, organizationId: y,
+        schedule: {}, photoConsent: false, subscriptionDurationMonths: 6, billingCadence: 'monthly',
+      });
+      const { id: subscriptionId } = await adminPrisma.subscription.findFirstOrThrow({ where: { clientId } });
+      await adminPrisma.subscription.update({ where: { id: subscriptionId }, data: {
+        startDate: new Date('2026-09-22'), endDate: new Date('2027-03-21'),
+      } });
+      const schedule = async () => (await getMoneyWorkspaceForUser(appPrisma, tenantId, coach)).subscriptions.find((plan) => plan.id === subscriptionId)!;
+      const checkout = (installmentNumber: number) => createRazorpayOrderForUser(appPrisma, tenantId, coach, { kind: 'client', subscriptionId, installmentNumber });
+      const confirm = (order: Awaited<ReturnType<typeof checkout>>) => confirmRazorpayPaymentForUser(appPrisma, tenantId, coach, {
+        paymentId: order.paymentId, razorpayOrderId: order.orderId, ...order.mockConfirmation!,
+      });
+
+      await confirm(await checkout(2));
+      expect((await schedule()).installments.slice(0, 4)).toMatchObject([
+        { installmentNumber: 1, paymentStatus: 'unpaid', overdue: true, canCollect: true },
+        { installmentNumber: 2, paymentStatus: 'confirmed', overdue: false, canCollect: false },
+        { installmentNumber: 3, billingPeriodStart: '2026-11-22', billingPeriodEnd: '2026-12-21', paymentStatus: 'unpaid', upcoming: false, overdue: false, canCollect: true },
+        { installmentNumber: 4, billingPeriodStart: '2026-12-22', billingPeriodEnd: '2027-01-21', paymentStatus: 'unpaid', upcoming: true, canCollect: false },
+      ]);
+      const thirdOrder = await checkout(3);
+      await expect(checkout(4)).rejects.toThrow('Installment 4 opens on 22 Dec 2026.');
+
+      vi.setSystemTime(new Date('2026-12-21T23:59:59Z'));
+      expect((await schedule()).installments[2]).toMatchObject({ overdue: false, canCollect: true });
+      await expect(checkout(4)).rejects.toThrow('Installment 4 opens on 22 Dec 2026.');
+
+      vi.setSystemTime(new Date('2026-12-22T00:00:00Z'));
+      expect((await schedule()).installments[3]).toMatchObject({ upcoming: false, canCollect: true });
+      const fourthOrder = await checkout(4);
+      await confirm(fourthOrder);
+      expect((await schedule()).installments.slice(0, 4)).toMatchObject([
+        { installmentNumber: 1, paymentStatus: 'unpaid', overdue: true, canCollect: true },
+        { installmentNumber: 2, paymentStatus: 'confirmed', canCollect: false },
+        { installmentNumber: 3, paymentStatus: 'pending', overdue: true, canCollect: true },
+        { installmentNumber: 4, billingPeriodStart: '2026-12-22', paymentStatus: 'confirmed', canCollect: false },
+      ]);
+      expect(fourthOrder.paymentId).not.toBe(thirdOrder.paymentId);
+      expect(await checkout(3)).toMatchObject({ paymentId: thirdOrder.paymentId, orderId: thirdOrder.orderId });
+      await expect(checkout(4)).rejects.toThrow('This installment is no longer available.');
+      await expect(checkout(7)).rejects.toThrow('This installment is no longer available.');
+    } finally {
+      vi.useRealTimers();
+      vi.unstubAllEnvs();
+    }
   });
 
   it('records and manually confirms a client payment with ledger and audit atomically', async () => {

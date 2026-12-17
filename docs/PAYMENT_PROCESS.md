@@ -14,7 +14,7 @@ FitCrew intentionally does not treat a client payment as a payment directly to a
 ## 1. Coach collects a payment from a client
 
 1. The coach opens **Money** and selects the client's active subscription.
-2. The coach starts a payment for the subscription amount. The standard flow opens Razorpay checkout; a local development-only mock checkout is also supported.
+2. The coach selects the installment to collect. Checkout opens on the first day of its billing period. Unpaid installments stay payable after the period ends and are marked overdue. FitCrew defaults to the oldest available installment. The standard flow opens Razorpay checkout, and local development can use mock checkout.
 3. FitCrew creates a **pending client-subscription payment**. Its parties are:
    - **Payer:** the client
    - **Payee:** the owner/business

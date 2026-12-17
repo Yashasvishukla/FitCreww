@@ -2,6 +2,7 @@
 
 import { useEffect, useState, type FormEvent } from 'react';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
+import type { getMoneyWorkspaceForUser } from '@fitcrew/db';
 
 type RazorpayCheckoutResponse = {
   razorpay_order_id: string;
@@ -41,53 +42,24 @@ declare global {
   }
 }
 
-type Accrual = {
-  kind: 'earning' | 'correction';
-  commissionAmount: string;
-  coachPayableAmount: string;
-  rateApplied: string;
-  withinLifespan: boolean;
-  windowEndAt: string;
-};
-
-type Data = {
-  ownerAccess: boolean;
-  reportingPeriod: { key: string; label: string; start: string; end: string };
-  principalPartyId: string;
-  ownerPartyId: string;
-  refundCoachClawbackRate: string;
-  handles: { id: string; partyName: string; type: string; value: string; label: string | null; isDefault: boolean }[];
-  payments: {
-    id: string;
-    subscriptionId: string | null;
-    purpose: string;
-    reversesPaymentId: string | null;
-    clientName: string;
-    coachName: string | null;
-    amount: string;
-    method: string;
-    status: string;
-    utr: string | null;
-    gatewayProvider: string | null;
-    gatewayOrderId: string | null;
-    installmentNumber: number | null;
-    billingPeriodStart: string | null;
-    billingPeriodEnd: string | null;
-    createdAt: string;
-    confirmedAt: string | null;
-    accrual: Accrual | null;
-  }[];
-  subscriptions: { id: string; clientName: string; coachName: string | null; billingCadence: 'upfront' | 'monthly'; totalContractValue: string; installmentAmount: string; durationMonths: number; confirmedInstallmentCount: number; installmentCount: number; remainingInstallmentCount: number; remainingBalance: string }[];
-  collectionsDue: { id: string; clientName: string; coachName: string | null; price: string; billingCadence: 'upfront' | 'monthly'; totalContractValue: string; installmentAmount: string; durationMonths: number; confirmedInstallmentCount: number; installmentNumber: number; installmentCount: number; remainingInstallmentCount: number; remainingBalance: string; billingPeriodStart: string; billingPeriodEnd: string; paymentStatus: 'unpaid' | 'pending' | 'confirmed'; canCollect: boolean }[];
-  organizations: { id: string; name: string }[];
-};
+type Data = Awaited<ReturnType<typeof getMoneyWorkspaceForUser>>;
+type Installment = Data['subscriptions'][number]['installments'][number];
 
 type ActionState = 'idle' | 'submitting' | 'complete' | 'failed';
 
 const inr = new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', maximumFractionDigits: 0 });
+const checkoutInr = new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', minimumFractionDigits: 0, maximumFractionDigits: 2 });
+const billingDate = new Intl.DateTimeFormat('en-IN', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' });
 const amountOf = (value: string) => Number(value) || 0;
 const valueOf = (form: FormData, name: string) => String(form.get(name) ?? '').trim();
 const amountPattern = /^\d+(\.\d{1,2})?$/;
+
+function installmentStatus(installment: Installment) {
+  if (installment.paymentStatus === 'confirmed') return 'Paid';
+  if (installment.upcoming) return 'Upcoming';
+  if (installment.paymentStatus === 'pending') return 'Pending';
+  return installment.overdue ? 'Overdue' : 'Unpaid';
+}
 
 export function MoneyWorkspace({ tenantId, initial, checkoutMode }: { tenantId: string; initial: Data; checkoutMode: 'test' | 'live' | 'mock' | 'unavailable' }) {
   const router = useRouter();
@@ -105,17 +77,20 @@ export function MoneyWorkspace({ tenantId, initial, checkoutMode }: { tenantId: 
     [payment.clientName, payment.coachName, payment.utr].some(field =>
       (field ?? '').toLowerCase().includes(paymentQuery.trim().toLowerCase())));
   const [busy, setBusy] = useState(false);
-  const [selectedSubscriptionIdState, setSelectedSubscriptionId] = useState(initial.collectionsDue[0]?.id ?? '');
-  const [collectedSubscriptionIds, setCollectedSubscriptionIds] = useState<Set<string>>(new Set());
-  const scheduledSubscriptions = initial.collectionsDue;
-  // Once a payment is created, its installment leaves this selector. The record
-  // remains visible in the monthly activity list below.
-  const availableSubscriptions = scheduledSubscriptions.filter((subscription) => subscription.paymentStatus === 'unpaid' && !collectedSubscriptionIds.has(subscription.id));
+  const [selectedSubscriptionId, setSelectedSubscriptionId] = useState('');
+  const [selectedInstallmentNumber, setSelectedInstallmentNumber] = useState(0);
+  const [collectedInstallments, setCollectedInstallments] = useState<Set<string>>(new Set());
+  const isOutstanding = (subscriptionId: string, installment: Installment) =>
+    installment.paymentStatus !== 'confirmed' && !collectedInstallments.has(`${subscriptionId}:${installment.installmentNumber}`);
+  const canCollect = (subscriptionId: string, installment: Installment) => installment.canCollect && isOutstanding(subscriptionId, installment);
+  const outstandingSubscriptions = initial.subscriptions.filter((subscription) =>
+    subscription.installments.some((installment) => isOutstanding(subscription.id, installment)));
+  const availableSubscriptions = outstandingSubscriptions.filter((subscription) =>
+    subscription.installments.some((installment) => canCollect(subscription.id, installment)));
   const nameCounts = new Map<string, number>();
-  for (const { clientName } of availableSubscriptions) {
+  for (const { clientName } of outstandingSubscriptions) {
     nameCounts.set(clientName, (nameCounts.get(clientName) ?? 0) + 1);
   }
-  const collectableSubscriptions = availableSubscriptions.filter((subscription) => subscription.canCollect);
   const isInReportingPeriod = (value: string | null) => value !== null && value >= initial.reportingPeriod.start && value < initial.reportingPeriod.end;
   const collectionPayments = initial.payments.filter((payment) => payment.purpose !== 'coach_payout');
   const confirmedTotal = collectionPayments.filter((payment) => payment.status === 'confirmed' && isInReportingPeriod(payment.confirmedAt)).reduce((total, payment) => total + amountOf(payment.amount), 0);
@@ -125,19 +100,19 @@ export function MoneyWorkspace({ tenantId, initial, checkoutMode }: { tenantId: 
     ? `${gatewayPending.length} pending gateway payment${gatewayPending.length === 1 ? '' : 's'}`
     : checkoutMode === 'unavailable'
       ? 'Razorpay credentials required'
-      : collectableSubscriptions.length
-        ? 'Scheduled installment ready'
-      : scheduledSubscriptions.length
-          ? 'This month is already in progress'
-          : 'No installment scheduled';
-  // Refreshing after a collection removes that subscription from the picker.
-  // Fall back to the next available option so the controlled select never keeps
-  // a stale, invisible value.
-  const selectedSubscriptionId = availableSubscriptions.some((subscription) => subscription.id === selectedSubscriptionIdState)
-    ? selectedSubscriptionIdState
-    : (availableSubscriptions[0]?.id ?? '');
-  const selectedSubscription = availableSubscriptions.find((subscription) => subscription.id === selectedSubscriptionId);
-  const selectedCanCollect = Boolean(selectedSubscription?.canCollect && !collectedSubscriptionIds.has(selectedSubscription.id));
+      : availableSubscriptions.length ? 'Subscriptions with installments available' : 'No installments available';
+  const selectedSubscription = outstandingSubscriptions.find((subscription) => subscription.id === selectedSubscriptionId)
+    ?? availableSubscriptions[0] ?? outstandingSubscriptions[0];
+  const outstandingInstallments = selectedSubscription?.installments.filter((installment) => isOutstanding(selectedSubscription.id, installment)) ?? [];
+  const selectedInstallment = outstandingInstallments.find((installment) => installment.installmentNumber === selectedInstallmentNumber)
+    ?? outstandingInstallments.find(({ canCollect }) => canCollect) ?? outstandingInstallments[0];
+  const selectedCanCollect = selectedInstallment?.canCollect ?? false;
+  const checkoutAction = checkoutMode === 'mock'
+    ? `Record ${checkoutInr.format(amountOf(selectedInstallment?.price ?? '0'))} test payment →`
+    : selectedInstallment?.paymentStatus === 'pending' ? 'Resume checkout →' : 'Continue to checkout →';
+  const checkoutButtonLabel = selectedInstallment?.upcoming ? `Opens ${billingDate.format(new Date(selectedInstallment.billingPeriodStart))}`
+    : checkoutMode === 'unavailable' ? 'Checkout needs setup'
+      : selectedCanCollect ? checkoutAction : 'No payment to collect';
   const today = new Date();
   const currentMonthKey = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}`;
   const isCurrentMonth = initial.reportingPeriod.key === currentMonthKey;
@@ -165,8 +140,8 @@ export function MoneyWorkspace({ tenantId, initial, checkoutMode }: { tenantId: 
 
   // The refreshed server data is authoritative after checkout completes.
   useEffect(() => {
-    setCollectedSubscriptionIds(new Set());
-  }, [initial.collectionsDue]);
+    setCollectedInstallments(new Set());
+  }, [initial.subscriptions]);
 
   function clearField(name: string) {
     setFieldErrors((current) => {
@@ -274,16 +249,12 @@ export function MoneyWorkspace({ tenantId, initial, checkoutMode }: { tenantId: 
 
   async function acceptClientPayment(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    const form = new FormData(event.currentTarget);
-    const subscriptionId = valueOf(form, 'subscriptionId');
-    const subscription = availableSubscriptions.find((row) => row.id === subscriptionId);
-    if (!subscription || !subscription.canCollect || collectedSubscriptionIds.has(subscription.id)) {
-      showErrors({ subscriptionId: 'Pick client.' });
-      return;
-    }
-    if (await openRazorpay({ kind: 'client', tenantId, subscriptionId }, 'client-payment')) {
-      setCollectedSubscriptionIds((current) => new Set(current).add(subscriptionId));
-      event.currentTarget.reset();
+    if (!selectedSubscription || !selectedInstallment?.canCollect || busy || checkoutMode === 'unavailable') return;
+    const subscriptionId = selectedSubscription.id;
+    const { installmentNumber } = selectedInstallment;
+    if (await openRazorpay({ kind: 'client', tenantId, subscriptionId, installmentNumber }, 'client-payment')) {
+      setCollectedInstallments((current) => new Set(current).add(`${subscriptionId}:${installmentNumber}`));
+      setSelectedInstallmentNumber(0);
     }
   }
 
@@ -416,7 +387,7 @@ export function MoneyWorkspace({ tenantId, initial, checkoutMode }: { tenantId: 
         <FinanceMetric label="Collected" value={inr.format(confirmedTotal)} detail="Confirmed inflow" tone="blue" />
         <FinanceMetric label="Awaiting review" value={inr.format(pending.reduce((total, payment) => total + amountOf(payment.amount), 0))} detail={`${pending.length} payment${pending.length === 1 ? '' : 's'} awaiting review`} tone="orange" />
         <FinanceMetric label="Payment records" value={String(initial.payments.length)} detail={initial.payments.length ? 'Created or confirmed in this period' : 'No activity yet'} tone="purple" />
-        <FinanceMetric label="Ready to collect" value={String(collectableSubscriptions.length)} detail={checkoutDetail} tone={gatewayPending.length ? 'orange' : 'green'} />
+        <FinanceMetric label="Ready to collect" value={String(availableSubscriptions.length)} detail={checkoutDetail} tone={gatewayPending.length ? 'orange' : 'green'} />
       </section>
 
       <div className="finance-command-grid" id="collection">
@@ -424,29 +395,55 @@ export function MoneyWorkspace({ tenantId, initial, checkoutMode }: { tenantId: 
           <div>
 
             <h2>Client payment</h2>
-            <p>Choose a subscription to review the amount due. Confirmed payments update coach earnings.</p>
+            <p>Checkout opens on the first day of each installment’s billing period.</p>
           </div>
           <form className="finance-form" onSubmit={acceptClientPayment} noValidate>
             <div className="finance-subscription-field">
-              {availableSubscriptions.length ? <><label htmlFor="subscriptionId"><span>Client subscription</span></label>
-              <select id="subscriptionId" name="subscriptionId" value={selectedSubscriptionId} {...invalidProps('subscriptionId')} onChange={(event) => {
+              {outstandingSubscriptions.length ? <><label htmlFor="subscriptionId"><span>Client subscription</span></label>
+              <select id="subscriptionId" name="subscriptionId" value={selectedSubscription?.id ?? ''} disabled={busy} onChange={(event) => {
                 setSelectedSubscriptionId(event.currentTarget.value);
-                clearField('subscriptionId');
+                setSelectedInstallmentNumber(0);
               }}>
-                {availableSubscriptions.map((subscription) => (
+                {outstandingSubscriptions.map((subscription) => (
                   <option key={subscription.id} value={subscription.id}>
-                    {subscription.clientName} · {inr.format(amountOf(subscription.price))}
+                    {subscription.clientName}
                     {(nameCounts.get(subscription.clientName) ?? 0) > 1 && [
                       subscription.coachName,
-                      subscription.billingCadence === 'monthly' ? `Month ${subscription.installmentNumber}/${subscription.installmentCount}` : 'Full package',
+                      subscription.billingCadence === 'monthly' ? `${subscription.installmentCount} installments` : 'Full package',
+                      checkoutInr.format(amountOf(subscription.totalContractValue)),
                     ].filter(Boolean).map(detail => ` · ${detail}`).join('')}
                   </option>
                 ))}
-              </select><FieldError id="subscriptionId-error" message={fieldErrors.subscriptionId} /></> : null}
-              {selectedSubscription ? <div className="collection-plan" aria-label="Selected payment plan"><div className="collection-plan-title"><strong>{selectedSubscription.billingCadence === 'monthly' ? `Installment ${selectedSubscription.installmentNumber} of ${selectedSubscription.installmentCount}` : 'Full package'}</strong><b>{inr.format(amountOf(selectedSubscription.price))}</b></div><dl><div><dt>Coach</dt><dd>{selectedSubscription.coachName ?? 'Not assigned'}</dd></div><div><dt>Scheduled for</dt><dd>{new Date(selectedSubscription.billingPeriodStart).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })} – {new Date(selectedSubscription.billingPeriodEnd).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })}</dd></div><div><dt>Payment status</dt><dd className={`collection-status ${selectedSubscription.paymentStatus}`}>{selectedSubscription.paymentStatus}</dd></div><div><dt>Balance after this</dt><dd>{inr.format(Math.max(0, amountOf(selectedSubscription.remainingBalance) - amountOf(selectedSubscription.price)))}</dd></div></dl></div> : <div className="collection-empty"><strong>{scheduledSubscriptions.length ? 'All installments are already recorded.' : 'No installment is scheduled for this month.'}</strong><span>{scheduledSubscriptions.length ? 'Paid and pending installments appear in the payment activity below.' : 'Choose another month to review its subscription schedule.'}</span></div>}
+              </select></> : null}
+              {selectedSubscription && selectedInstallment ? (
+                <div className="collection-plan" aria-label="Selected payment plan">
+                  {selectedSubscription.installments.length > 1 ? (
+                    <label className="collection-installment-field">
+                      <span>Installment</span>
+                      <select name="installmentNumber" value={selectedInstallment.installmentNumber} disabled={busy} onChange={(event) => setSelectedInstallmentNumber(Number(event.currentTarget.value))}>
+                        {selectedSubscription.installments.map((installment) => (
+                          <option key={installment.installmentNumber} value={installment.installmentNumber} disabled={!isOutstanding(selectedSubscription.id, installment)}>
+                            {installment.installmentNumber} of {selectedSubscription.installmentCount} · {billingDate.format(new Date(installment.billingPeriodStart))} · {installmentStatus(installment)}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  ) : null}
+                  <div className="collection-plan-title">
+                    <strong>{selectedSubscription.billingCadence === 'monthly' ? `Installment ${selectedInstallment.installmentNumber} of ${selectedSubscription.installmentCount}` : 'Full package'}</strong>
+                    <b>{checkoutInr.format(amountOf(selectedInstallment.price))}</b>
+                  </div>
+                  <dl>
+                    <div><dt>Coach</dt><dd>{selectedSubscription.coachName ?? 'Unassigned'}</dd></div>
+                    <div><dt>Billing period</dt><dd>{billingDate.formatRange(new Date(selectedInstallment.billingPeriodStart), new Date(selectedInstallment.billingPeriodEnd))}</dd></div>
+                    <div><dt>Payment status</dt><dd className={`collection-status ${selectedInstallment.overdue ? 'overdue' : selectedInstallment.paymentStatus}`}>{installmentStatus(selectedInstallment)}</dd></div>
+                    <div><dt>Balance after this</dt><dd>{checkoutInr.format(Math.max(0, amountOf(selectedSubscription.remainingBalance) - amountOf(selectedInstallment.price)))}</dd></div>
+                  </dl>
+                </div>
+              ) : <div className="collection-empty"><strong>No installments available for checkout.</strong></div>}
             </div>
             <button className="primary-button checkout-button" disabled={busy || !selectedCanCollect || checkoutMode === 'unavailable'} data-state={stateOf('client-payment')} aria-busy={stateOf('client-payment') === 'submitting'}>
-              {stateOf('client-payment') === 'submitting' ? 'Recording test payment…' : checkoutMode === 'mock' && selectedCanCollect ? `Record ${inr.format(amountOf(selectedSubscription?.price ?? '0'))} test payment →` : checkoutMode === 'unavailable' ? 'Checkout needs setup' : !selectedSubscription ? 'No payment to collect' : selectedCanCollect ? 'Continue to checkout →' : 'Not available to collect'}
+              {stateOf('client-payment') === 'submitting' ? 'Processing payment…' : checkoutButtonLabel}
             </button>
           </form>
         </section>

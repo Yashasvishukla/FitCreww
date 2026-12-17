@@ -12,12 +12,12 @@ type Tx = Prisma.TransactionClient;
 export type PayoutHandleInput = { partyId: string; type: 'upi' | 'phone' | 'qr'; value: string; label?: string; isDefault?: boolean };
 export type UpdatePayoutHandleInput = PayoutHandleInput & { handleId: string };
 type PaymentMethodInput = 'upi' | 'qr' | 'phone' | 'razorpay' | 'other';
-export type RecordClientPaymentInput = { subscriptionId: string; amount?: string | number; method: PaymentMethodInput };
+export type RecordClientPaymentInput = { subscriptionId: string; installmentNumber?: number; amount?: string | number; method: PaymentMethodInput };
 export type RecordOrganizationPaymentInput = { organizationId: string; amount: string | number; method: PaymentMethodInput };
 export type ConfirmPaymentInput = { paymentId: string; utr?: string; proofMediaAssetId?: string };
 export type ConfirmRazorpayPaymentInput = { paymentId: string; razorpayOrderId: string; razorpayPaymentId: string; razorpaySignature: string };
 export type ConfirmRazorpayWebhookInput = { rawBody: string; signature: string; eventId: string };
-export type CreateRazorpayOrderInput = { kind: 'client'; subscriptionId: string } | { kind: 'organization'; organizationId: string; amount: string | number };
+export type CreateRazorpayOrderInput = { kind: 'client'; subscriptionId: string; installmentNumber?: number } | { kind: 'organization'; organizationId: string; amount: string | number };
 type RazorpayOrderResult = {
   keyId: string;
   paymentId: string;
@@ -79,16 +79,28 @@ export async function recordClientPaymentForUser(client: PrismaClient, tenantId:
     const subscription = await tx.subscription.findFirst({ where: { id: input.subscriptionId }, include: { payments: true, client: { include: { currentCoachAssignment: true } } } });
     const assignment = subscription?.client.currentCoachAssignment;
     if (!subscription || !assignment || !currentCoach(assignment, subscription.client.id) || !(await accessGateForPrincipal(tx, principal).can(principal, 'create', { type: 'payment', tenantId, coachPartyId: assignment.coachPartyId, organizationId: subscription.client.organizationId ?? undefined }))) throw new PaymentRecordingError('Forbidden.');
+    const now = new Date();
+    if (subscription.status !== 'active' || subscription.startDate > now) throw new PaymentRecordingError('This subscription is unavailable for collection.');
     const owner = effectiveAssignments(principal).some((assignment) => assignment.role === 'OwnerAdmin' && assignment.scopeType === 'tenant')
       ? await tx.party.findFirst({ where: { id: principal.partyId, status: 'active' } })
       : (await tx.engagement.findFirst({ where: { downstreamPartyId: assignment.coachPartyId, ...effectiveDateFilter() }, include: { upstreamParty: true }, orderBy: { validFrom: 'desc' } }))?.upstreamParty;
     if (!owner) throw new PaymentRecordingError('Tenant owner was not found.');
-    // A gateway timeout happens after this local record is created. Keep the
-    // same financial identity on retry instead of advancing the installment or
-    // creating a second pending receivable.
-    const existingPending = subscription.payments.find((payment) => payment.purpose === 'client_subscription' && payment.status === 'pending');
-    if (existingPending) return { id: existingPending.id, status: existingPending.status, amount: existingPending.amount.toString(), installmentNumber: existingPending.installmentNumber!, billingPeriodStart: isoDate(existingPending.billingPeriodStart!), billingPeriodEnd: isoDate(existingPending.billingPeriodEnd!) };
-    const due = nextSubscriptionInstallment(subscription);
+    const installments = subscriptionInstallments(subscription).filter(({ payment }) => payment?.status !== 'confirmed');
+    const openInstallments = installments.filter(({ periodStart }) => periodStart <= now);
+    const due = input.installmentNumber === undefined
+      ? openInstallments.find(({ payment }) => payment?.status === 'pending') ?? openInstallments[0] ?? installments[0]
+      : installments.find(({ installmentNumber }) => installmentNumber === input.installmentNumber);
+    if (!due) {
+      throw new PaymentRecordingError(input.installmentNumber === undefined
+        ? 'All installments for this subscription are already collected.'
+        : 'This installment is no longer available. Refresh Money to review the schedule.');
+    }
+    if (due.periodStart > now) {
+      const opensOn = new Intl.DateTimeFormat('en-IN', { dateStyle: 'medium', timeZone: 'UTC' }).format(due.periodStart);
+      throw new PaymentRecordingError(`Installment ${due.installmentNumber} opens on ${opensOn}.`);
+    }
+    // An abandoned checkout can resume its own payment without affecting other installments.
+    if (due.payment) return { id: due.payment.id, status: due.payment.status, amount: due.amount, installmentNumber: due.installmentNumber, billingPeriodStart: isoDate(due.periodStart), billingPeriodEnd: isoDate(due.periodEnd) };
     const payment = await tx.paymentRecord.create({ data: { tenantId, payerPartyId: subscription.client.partyId, payeePartyId: owner.id, subscriptionId: subscription.id, purpose: 'client_subscription', amount: due.amount, method: input.method, status: 'pending', installmentNumber: due.installmentNumber, billingPeriodStart: due.periodStart, billingPeriodEnd: due.periodEnd } });
     await audit(tx, tenantId, principal.partyId, 'create', 'payment', payment.id, { status: 'pending', amount: payment.amount.toString(), subscriptionId: subscription.id, installmentNumber: due.installmentNumber, billingPeriodStart: isoDate(due.periodStart), billingPeriodEnd: isoDate(due.periodEnd), billingCadence: subscription.billingCadence });
     return { id: payment.id, status: payment.status, amount: payment.amount.toString(), installmentNumber: due.installmentNumber, billingPeriodStart: isoDate(due.periodStart), billingPeriodEnd: isoDate(due.periodEnd) };
@@ -120,12 +132,13 @@ export async function recordOrganizationPaymentForUser(client: PrismaClient, ten
 
 export async function createRazorpayOrderForUser(client: PrismaClient, tenantId: string, userId: string, input: CreateRazorpayOrderInput): Promise<RazorpayOrderResult> {
   const pending = input.kind === 'client'
-    ? await recordClientPaymentForUser(client, tenantId, userId, { subscriptionId: input.subscriptionId, method: 'razorpay' })
+    ? await recordClientPaymentForUser(client, tenantId, userId, { subscriptionId: input.subscriptionId, installmentNumber: input.installmentNumber, method: 'razorpay' })
     : await recordOrganizationPaymentForUser(client, tenantId, userId, { organizationId: input.organizationId, amount: input.amount, method: 'razorpay' });
   const existing = await withTenant(client as never, tenantId, (tx: Tx) => tx.paymentRecord.findFirst({ where: { id: pending.id } }));
   if (!existing || existing.status !== 'pending') throw new PaymentRecordingError('Payment is unavailable for Razorpay checkout.');
   if (existing.gatewayProvider === 'razorpay' && existing.gatewayOrderId) return razorpayOrderResult({
     paymentId: existing.id, orderId: existing.gatewayOrderId, amountMinor: decimalToMinor(existing.amount.toString()), kind: input.kind,
+    mock: localMockCheckoutEnabled() && existing.gatewayOrderId.startsWith('order_mock_'),
   });
   if (existing.gatewayOrderId || existing.method !== 'razorpay') throw new PaymentRecordingError('Payment is already awaiting another collection method.');
 
@@ -328,7 +341,9 @@ export async function getMoneyWorkspaceForUser(client: PrismaClient, tenantId: s
       : (await tx.engagement.findFirst({ where: { downstreamPartyId: principal.partyId, ...effectiveDateFilter() }, include: { upstreamParty: true }, orderBy: { validFrom: 'desc' } }))?.upstreamParty;
     if (!owner) throw new PaymentRecordingError('Tenant owner was not found.');
     const paymentWhere = ownerAccess ? { tenantId } : { tenantId, subscription: { client: clientScope } };
-    const period = reportingPeriod(reportingMonth);
+    const now = new Date();
+    const period = reportingPeriod(reportingMonth, now);
+    const currentPeriod = now >= period.start && now < period.end;
     const [handles, payments, subscriptions, organizations, config] = await Promise.all([
       tx.payoutHandle.findMany({ where: ownerAccess ? { tenantId } : { tenantId, partyId: { in: [owner.id, principal.partyId] } }, include: { party: true }, orderBy: [{ isDefault: 'desc' }, { createdAt: 'asc' }] }),
       tx.paymentRecord.findMany({ where: { ...paymentWhere, OR: [{ createdAt: { gte: period.start, lt: period.end } }, { confirmedAt: { gte: period.start, lt: period.end } }] }, include: { payer: { include: { enrolledClients: { include: { currentCoachAssignment: { include: { coachParty: true } } } } } }, payee: true, commissionAccruals: {
@@ -341,38 +356,58 @@ export async function getMoneyWorkspaceForUser(client: PrismaClient, tenantId: s
       ownerAccess ? tx.organization.findMany({ where: { tenantId, status: 'active' }, include: { party: true }, orderBy: { createdAt: 'desc' } }) : Promise.resolve([]),
       tx.tenantConfig.findFirstOrThrow({ where: { tenantId } }),
     ]);
-    const scheduledSubscriptions = subscriptions.flatMap((subscription) => {
-      const due = installmentInPeriod(subscription, period);
-      if (!due) return [];
-      const payment = subscription.payments.find((row) => row.purpose === 'client_subscription' && row.installmentNumber === due.installmentNumber && row.status !== 'reversed');
-      let canCollect = false;
-      try {
-        const next = nextSubscriptionInstallment(subscription);
-        canCollect = next.installmentNumber === due.installmentNumber && period.start <= new Date();
-      } catch {
-        // A fully collected plan remains visible in its scheduled month.
-      }
-      const paymentStatus: 'unpaid' | 'pending' | 'confirmed' = payment?.status === 'confirmed' ? 'confirmed' : payment?.status === 'pending' ? 'pending' : 'unpaid';
-      return [{ subscription, due, paymentStatus, canCollect }];
-    });
-
     const subscriptionSummary = (subscription: SubscriptionPlan) => {
       const confirmed = subscription.payments.filter((payment) => payment.purpose === 'client_subscription' && payment.status === 'confirmed');
       const confirmedMinor = confirmed.reduce((total, payment) => total + decimalToMinor(payment.amount.toString()), 0n);
       const count = installmentCount(subscription);
       return { confirmedInstallmentCount: new Set(confirmed.map((payment) => payment.installmentNumber).filter((number): number is number => number !== null)).size, installmentCount: count, remainingInstallmentCount: count - new Set(confirmed.map((payment) => payment.installmentNumber).filter((number): number is number => number !== null)).size, remainingBalance: minorUnitsToAmount(decimalToMinor(subscription.totalContractValue.toString()) - confirmedMinor) };
     };
-    const plan = (subscription: SubscriptionPlan) => ({ id: subscription.id, clientName: subscription.client.party.displayName, coachName: subscription.client.currentCoachAssignment?.coachParty.displayName ?? null, billingCadence: subscription.billingCadence, totalContractValue: subscription.totalContractValue.toString(), installmentAmount: subscription.installmentAmount.toString(), durationMonths: subscription.durationMonths, ...subscriptionSummary(subscription) });
-    return { ownerAccess, principalPartyId: principal.partyId, ownerPartyId: owner.id, reportingPeriod: { key: period.key, label: period.label, start: period.start.toISOString(), end: period.end.toISOString() }, refundCoachClawbackRate: config.refundCoachClawbackRate.toString(), handles: handles.map((h) => ({ id: h.id, partyId: h.partyId, partyName: h.party.displayName, type: h.type, value: h.value, label: h.label, isDefault: h.isDefault })), payments: payments.map((p) => { const accrual = p.commissionAccruals[0]; const coachName = accrual?.coachAssignment.coachParty.displayName ?? p.subscription?.client.currentCoachAssignment?.coachParty.displayName ?? p.payer.enrolledClients[0]?.currentCoachAssignment?.coachParty.displayName ?? (p.purpose === 'coach_payout' ? p.payee.displayName : null); return { id: p.id, subscriptionId: p.subscriptionId, purpose: p.purpose, reversesPaymentId: p.reversesPaymentId, clientName: p.subscription?.client.party.displayName ?? p.payer.displayName, coachName, amount: p.amount.toString(), method: p.method, status: p.status, utr: p.utr, gatewayProvider: p.gatewayProvider, gatewayOrderId: p.gatewayOrderId, installmentNumber: p.installmentNumber, billingPeriodStart: p.billingPeriodStart?.toISOString() ?? null, billingPeriodEnd: p.billingPeriodEnd?.toISOString() ?? null, createdAt: p.createdAt.toISOString(), confirmedAt: p.confirmedAt?.toISOString() ?? null, accrual: accrual ? { kind: accrual.kind, commissionAmount: accrual.commissionAmount.toString(), coachPayableAmount: accrual.coachPayableAmount.toString(), rateApplied: accrual.rateApplied.toString(), withinLifespan: accrual.withinLifespan, windowEndAt: accrual.windowEndAt.toISOString() } : null }; }), subscriptions: subscriptions.map(plan), collectionsDue: scheduledSubscriptions.map(({ subscription, due, paymentStatus, canCollect }) => ({ ...plan(subscription), price: due.amount, installmentNumber: due.installmentNumber, billingPeriodStart: isoDate(due.periodStart), billingPeriodEnd: isoDate(due.periodEnd), paymentStatus, canCollect })), organizations: organizations.map((organization) => ({ id: organization.id, name: organization.party.displayName })) };
+    const today = isoDate(now);
+    const plans = subscriptions.map((subscription) => {
+      const { client } = subscription;
+      const canStartCollection = subscription.startDate <= now && Boolean(currentCoach(client.currentCoachAssignment, client.id));
+      return {
+        id: subscription.id,
+        clientName: client.party.displayName,
+        coachName: client.currentCoachAssignment?.coachParty.displayName ?? null,
+        billingCadence: subscription.billingCadence,
+        totalContractValue: subscription.totalContractValue.toString(),
+        installmentAmount: subscription.installmentAmount.toString(),
+        durationMonths: subscription.durationMonths,
+        ...subscriptionSummary(subscription),
+        installments: subscriptionInstallments(subscription).map(({ installmentNumber, amount, periodStart, periodEnd, payment }) => {
+          const billingPeriodEnd = isoDate(periodEnd);
+          const paymentStatus = payment?.status === 'confirmed' ? 'confirmed' : payment ? 'pending' : 'unpaid';
+          const upcoming = periodStart > now;
+          return {
+            installmentNumber,
+            price: amount,
+            billingPeriodStart: isoDate(periodStart),
+            billingPeriodEnd,
+            paymentStatus,
+            upcoming,
+            overdue: billingPeriodEnd < today && paymentStatus !== 'confirmed',
+            canCollect: canStartCollection && !upcoming && (!payment || payment.status === 'pending' && payment.method === 'razorpay'),
+          };
+        }),
+      };
+    });
+    const periodStart = isoDate(period.start);
+    const periodEnd = isoDate(period.end);
+    const collectionsDue = plans.flatMap(({ installments, ...plan }) => {
+      const next = currentPeriod ? installments.find(({ canCollect }) => canCollect) : undefined;
+      const scheduled = next ?? installments.find(({ billingPeriodStart }) => billingPeriodStart >= periodStart && billingPeriodStart < periodEnd);
+      return scheduled ? [{ ...plan, ...scheduled }] : [];
+    });
+    return { ownerAccess, principalPartyId: principal.partyId, ownerPartyId: owner.id, reportingPeriod: { key: period.key, label: period.label, start: period.start.toISOString(), end: period.end.toISOString() }, refundCoachClawbackRate: config.refundCoachClawbackRate.toString(), handles: handles.map((h) => ({ id: h.id, partyId: h.partyId, partyName: h.party.displayName, type: h.type, value: h.value, label: h.label, isDefault: h.isDefault })), payments: payments.map((p) => { const accrual = p.commissionAccruals[0]; const coachName = accrual?.coachAssignment.coachParty.displayName ?? p.subscription?.client.currentCoachAssignment?.coachParty.displayName ?? p.payer.enrolledClients[0]?.currentCoachAssignment?.coachParty.displayName ?? (p.purpose === 'coach_payout' ? p.payee.displayName : null); return { id: p.id, subscriptionId: p.subscriptionId, purpose: p.purpose, reversesPaymentId: p.reversesPaymentId, clientName: p.subscription?.client.party.displayName ?? p.payer.displayName, coachName, amount: p.amount.toString(), method: p.method, status: p.status, utr: p.utr, gatewayProvider: p.gatewayProvider, gatewayOrderId: p.gatewayOrderId, installmentNumber: p.installmentNumber, billingPeriodStart: p.billingPeriodStart?.toISOString() ?? null, billingPeriodEnd: p.billingPeriodEnd?.toISOString() ?? null, createdAt: p.createdAt.toISOString(), confirmedAt: p.confirmedAt?.toISOString() ?? null, accrual: accrual ? { kind: accrual.kind, commissionAmount: accrual.commissionAmount.toString(), coachPayableAmount: accrual.coachPayableAmount.toString(), rateApplied: accrual.rateApplied.toString(), withinLifespan: accrual.withinLifespan, windowEndAt: accrual.windowEndAt.toISOString() } : null }; }), subscriptions: plans, collectionsDue, organizations: organizations.map((organization) => ({ id: organization.id, name: organization.party.displayName })) };
   });
 }
 
-function reportingPeriod(value?: string) {
+function reportingPeriod(value: string | undefined, now: Date) {
   const match = value?.match(/^(\d{4})-(\d{2})$/);
-  const now = new Date();
   const year = match ? Number(match[1]) : now.getUTCFullYear();
   const month = match ? Number(match[2]) : now.getUTCMonth() + 1;
-  if (!Number.isInteger(year) || !Number.isInteger(month) || month < 1 || month > 12) return reportingPeriod();
+  if (!Number.isInteger(year) || !Number.isInteger(month) || month < 1 || month > 12) return reportingPeriod(undefined, now);
   const start = new Date(Date.UTC(year, month - 1, 1));
   const end = new Date(Date.UTC(year, month, 1));
   return { key: `${year}-${String(month).padStart(2, '0')}`, label: new Intl.DateTimeFormat('en-IN', { month: 'long', year: 'numeric', timeZone: 'UTC' }).format(start), start, end };
@@ -510,26 +545,23 @@ function parseRazorpayWebhook(rawBody: string): ParsedRazorpayWebhook | null {
     capturedAt: payment.created_at ? new Date(payment.created_at * 1_000) : new Date(),
   };
 }
-function nextSubscriptionInstallment(subscription: SubscriptionWithPayments) {
+function subscriptionInstallments(subscription: SubscriptionWithPayments) {
   const count = installmentCount(subscription);
-  const collected = new Set(subscription.payments.filter((payment) => payment.purpose === 'client_subscription' && payment.status !== 'reversed' && payment.installmentNumber !== null).map((payment) => payment.installmentNumber!));
-  const installmentNumber = Array.from({ length: count }, (_, index) => index + 1).find((number) => !collected.has(number));
-  if (!installmentNumber) throw new PaymentRecordingError('All installments for this subscription are already collected.');
-  const amountMinor = installmentAmountMinor(subscription, installmentNumber, count);
-  const periodStart = subscription.billingCadence === 'monthly' ? addMonths(subscription.startDate, installmentNumber - 1) : subscription.startDate;
-  const periodEnd = subscription.billingCadence === 'monthly' ? addDays(addMonths(subscription.startDate, installmentNumber), -1) : subscription.endDate;
-  return { installmentNumber, amount: minorUnitsToAmount(amountMinor), periodStart, periodEnd };
-}
-function installmentInPeriod(subscription: SubscriptionWithPayments, period: { start: Date; end: Date }) {
-  const count = installmentCount(subscription);
-  const installmentNumber = Array.from({ length: count }, (_, index) => index + 1).find((number) => {
-    const start = subscription.billingCadence === 'monthly' ? addMonths(subscription.startDate, number - 1) : subscription.startDate;
-    return start >= period.start && start < period.end;
+  const payments = new Map(subscription.payments
+    .filter((payment) => payment.purpose === 'client_subscription' && payment.status !== 'reversed')
+    .map((payment) => [payment.installmentNumber, payment]));
+  const monthly = subscription.billingCadence === 'monthly';
+  return Array.from({ length: count }, (_, index) => {
+    const installmentNumber = index + 1;
+    const payment = payments.get(installmentNumber);
+    return {
+      installmentNumber,
+      payment,
+      amount: payment?.amount.toString() ?? minorUnitsToAmount(installmentAmountMinor(subscription, installmentNumber, count)),
+      periodStart: payment?.billingPeriodStart ?? (monthly ? addMonths(subscription.startDate, index) : subscription.startDate),
+      periodEnd: payment?.billingPeriodEnd ?? (monthly ? addDays(addMonths(subscription.startDate, installmentNumber), -1) : subscription.endDate),
+    };
   });
-  if (!installmentNumber) return null;
-  const periodStart = subscription.billingCadence === 'monthly' ? addMonths(subscription.startDate, installmentNumber - 1) : subscription.startDate;
-  const periodEnd = subscription.billingCadence === 'monthly' ? addDays(addMonths(subscription.startDate, installmentNumber), -1) : subscription.endDate;
-  return { installmentNumber, amount: minorUnitsToAmount(installmentAmountMinor(subscription, installmentNumber, count)), periodStart, periodEnd };
 }
 function installmentCount(subscription: Pick<SubscriptionWithPayments, 'billingCadence' | 'durationMonths'>) { return subscription.billingCadence === 'monthly' ? subscription.durationMonths : 1; }
 function installmentAmountMinor(subscription: Pick<SubscriptionWithPayments, 'billingCadence' | 'installmentAmount' | 'totalContractValue'>, installmentNumber: number, count: number) {

@@ -2789,6 +2789,8 @@ input:hover, select:hover, textarea:hover { border-color: rgba(120,120,130,.74);
   background: rgba(247,251,255,.8);
 }
 
+.collection-plan .collection-installment-field { margin-bottom: .75rem; }
+
 .collection-plan-title {
   display: flex;
   align-items: baseline;
@@ -2849,7 +2851,8 @@ input:hover, select:hover, textarea:hover { border-color: rgba(120,120,130,.74);
 }
 
 .collection-plan .collection-status.confirmed { background: #dff7eb; color: #067647; }
-.collection-plan .collection-status.pending { background: #fff1d6; color: #a15c00; }
+.collection-plan .collection-status.pending,
+.collection-plan .collection-status.overdue { background: #fff1d6; color: #a15c00; }
 
 .collection-empty {
   display: grid;
