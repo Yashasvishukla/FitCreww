@@ -3,39 +3,82 @@
 import { useEffect, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import type { ClientListEntry, ClientPage } from '@fitcrew/db';
+import { Icon, Initials } from '../design';
 
 type Props = { tenantId: string; selected: ClientListEntry; initial: ClientPage };
 
 export function ClientSwitcher({ tenantId, selected, initial }: Props) {
   const router = useRouter();
+  const dialog = useRef<HTMLDialogElement>(null);
   const [query, setQuery] = useState('');
+  const [page, setPage] = useState(1);
   const [results, setResults] = useState(initial);
   const [loading, setLoading] = useState(false);
-  const firstSearch = useRef(true);
+  const [failed, setFailed] = useState(false);
 
   useEffect(() => {
-    if (firstSearch.current) { firstSearch.current = false; return; }
-    const timer = window.setTimeout(async () => {
-      setLoading(true);
-      const response = await fetch(`/api/clients?tenantId=${encodeURIComponent(tenantId)}&page=1&pageSize=8&q=${encodeURIComponent(query)}`);
-      if (response.ok) setResults(await response.json() as ClientPage);
+    setFailed(false);
+    if (!query && page === 1) {
+      setResults(initial);
       setLoading(false);
-    }, query ? 180 : 0);
-    return () => window.clearTimeout(timer);
-  }, [query, tenantId]);
-
-  async function move(page: number) {
+      return;
+    }
+    const controller = new AbortController();
     setLoading(true);
-    const response = await fetch(`/api/clients?tenantId=${encodeURIComponent(tenantId)}&page=${page}&pageSize=8&q=${encodeURIComponent(query)}`);
-    if (response.ok) setResults(await response.json() as ClientPage);
-    setLoading(false);
+    const timer = window.setTimeout(async () => {
+      const params = new URLSearchParams({ tenantId, page: String(page), pageSize: String(initial.pageSize), q: query });
+      try {
+        const response = await fetch('/api/clients?' + params, { signal: controller.signal });
+        if (!response.ok) throw new Error();
+        const data = await response.json() as ClientPage;
+        if (!controller.signal.aborted) setResults(data);
+      } catch {
+        if (!controller.signal.aborted) setFailed(true);
+      } finally {
+        if (!controller.signal.aborted) setLoading(false);
+      }
+    }, query ? 180 : 0);
+    return () => { window.clearTimeout(timer); controller.abort(); };
+  }, [query, page, initial, tenantId]);
+
+  function choose(client: ClientListEntry) {
+    dialog.current?.close();
+    if (client.clientId !== selected.clientId) {
+      router.push('/nutrition?' + new URLSearchParams({ tenantId, clientId: client.clientId }));
+    }
   }
-
-  function choose(client: ClientListEntry) { router.push(`/nutrition?tenantId=${encodeURIComponent(tenantId)}&clientId=${encodeURIComponent(client.clientId)}`); router.refresh(); }
   const totalPages = Math.max(1, Math.ceil(results.total / results.pageSize));
-  const visible = results.clients.filter((client) => client.clientId !== selected.clientId);
 
-  return <section className="surface client-switcher-panel" aria-label="Client switcher"><div className="client-switcher-heading"><div><p className="eyebrow">Client</p><h2>Nutrition for</h2></div><span className="count-label">{results.total} visible</span></div><button className="client-switcher-current" type="button" onClick={() => setQuery('')}><span className="client-switcher-avatar">{initials(selected.name)}</span><span><small>Current client</small><strong>{selected.name}</strong></span><b aria-hidden="true">⌄</b></button><label className="client-switcher-search"><svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="10.8" cy="10.8" r="5.8" /><path d="m16 16 4 4" /></svg><span className="sr-only">Search clients</span><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search by name" />{query ? <button type="button" aria-label="Clear client search" onClick={() => setQuery('')}>×</button> : null}</label><div className="client-switcher-results" aria-live="polite">{visible.map((client) => <button type="button" key={client.clientId} onClick={() => choose(client)}><span className="client-switcher-avatar">{initials(client.name)}</span><span><strong>{client.name}</strong><small>{client.workflowState ?? 'Active'} · {client.status}</small></span><b aria-hidden="true">›</b></button>)}{!loading && !visible.length ? <p>{query ? 'No matching clients.' : 'This is the only visible client.'}</p> : null}</div>{results.total > results.pageSize ? <div className="client-switcher-pagination"><span>{loading ? 'Updating…' : `${results.page} of ${totalPages}`}</span><div><button type="button" aria-label="Previous client page" onClick={() => move(results.page - 1)} disabled={loading || results.page === 1}>‹</button><button type="button" aria-label="Next client page" onClick={() => move(results.page + 1)} disabled={loading || results.page === totalPages}>›</button></div></div> : null}</section>;
+  return <>
+    <button className="switch-client" aria-haspopup="dialog" type="button"
+      onClick={() => { dialog.current?.showModal(); dialog.current?.querySelector('input')?.focus(); }}>
+      <Initials name={selected.name} /><span>{selected.name}</span><Icon name="down" size={17} />
+    </button>
+    <dialog className="editor client-options" ref={dialog} aria-labelledby="switch-title">
+      <div className="editor-heading">
+        <h2 id="switch-title">Choose client</h2>
+        <button type="button" aria-label="Close" onClick={() => dialog.current?.close()}><Icon name="close" /></button>
+      </div>
+      <label className="client-switcher-search"><Icon name="search" />
+        <span className="sr-only">Search clients</span>
+        <input type="search" value={query} onChange={event => { setQuery(event.target.value); setPage(1); }} placeholder="Search by name" />
+      </label>
+      <div className="choice-list" aria-live="polite" aria-busy={loading}>
+        {loading ? <p>Searching…</p> : failed ? <p>Couldn’t load clients. Try another search.</p> :
+          !results.clients.length ? <p>No matching clients.</p> :
+          results.clients.map(client => <button type="button" key={client.clientId}
+            aria-current={client.clientId === selected.clientId} onClick={() => choose(client)}>
+            <Initials name={client.name} />{client.name}
+            {client.clientId === selected.clientId && <Icon name="check" />}
+          </button>)}
+      </div>
+      {totalPages > 1 && <div className="directory-pagination">
+        <span>Page {page} of {totalPages}</span>
+        <div>
+          <button type="button" className="pagination-button" onClick={() => setPage(page - 1)} disabled={loading || page === 1}>Previous</button>
+          <button type="button" className="pagination-button" onClick={() => setPage(page + 1)} disabled={loading || page >= totalPages}>Next</button>
+        </div>
+      </div>}
+    </dialog>
+  </>;
 }
-
-function initials(name: string) { return name.trim().split(/\s+/).filter(Boolean).slice(0, 2).map((word) => word[0]?.toUpperCase()).join('') || 'FC'; }

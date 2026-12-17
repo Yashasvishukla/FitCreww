@@ -41,9 +41,6 @@ export function EarningsWorkspace({ tenantId, initial }: { tenantId: string; ini
   const today = new Date();
   const currentMonthKey = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}`;
   const isCurrentMonth = initial.reportingPeriod.key === currentMonthKey;
-  const periodStart = new Date(`${initial.reportingPeriod.key}-01T00:00:00`);
-  const periodEnd = new Date(periodStart.getFullYear(), periodStart.getMonth() + 1, 0);
-  const periodRange = `${periodStart.toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })} – ${periodEnd.toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })}`;
 
   function changeMonth(offset: number) {
     const [year, month] = initial.reportingPeriod.key.split('-').map(Number);
@@ -122,17 +119,9 @@ export function EarningsWorkspace({ tenantId, initial }: { tenantId: string; ini
   }
 
   return <div className="finance-workspace earnings-workspace">
-    <section className="money-period-bar" aria-label="Monthly earnings reporting period">
-      <div className="money-period-copy">
-        <div className="money-period-kicker">
-          <span className="money-period-icon" aria-hidden="true">▦</span>
-          <p className="eyebrow">Monthly earnings</p>
-          {isCurrentMonth ? <span className="money-period-live">Current month</span> : <span className="money-period-archive">Past month</span>}
-        </div>
-        <h2>Viewing {initial.reportingPeriod.label}</h2>
-        <p>{periodRange} · Earnings are grouped by the month each client payment was confirmed.</p>
-      </div>
-      <div className="money-period-controls" role="group" aria-label="Change reporting month">
+    <header className="page-title">
+        <h1>Earnings</h1>
+        <div className="money-period-controls" role="group" aria-label="Change reporting month">
         <div className="month-switcher">
           <button type="button" className="month-switcher-button" onClick={() => changeMonth(-1)} aria-label="View previous month"><span aria-hidden="true">‹</span></button>
           <span className="month-switcher-label" aria-live="polite">{initial.reportingPeriod.label}</span>
@@ -140,7 +129,7 @@ export function EarningsWorkspace({ tenantId, initial }: { tenantId: string; ini
         </div>
         {!isCurrentMonth ? <button type="button" className="month-current-button" onClick={goToCurrentMonth} aria-label="View current month">Today</button> : null}
       </div>
-    </section>
+    </header>
     {initial.owner ? <>
       <section className="owner-payout-summary" aria-label="Coach payout overview">
         <div><p className="eyebrow">Confirmed earnings in {initial.reportingPeriod.label}</p><strong>{inr.format(totalPayable)}</strong><span>{readyPayables.length === 1 ? '1 coach is ready for payout' : `${readyPayables.length} coaches are ready for payout`}</span></div>
@@ -149,19 +138,19 @@ export function EarningsWorkspace({ tenantId, initial }: { tenantId: string; ini
 
       <div className="owner-payout-flow">
         <section className="surface owner-payout-card">
-          <div className="owner-payout-card-heading"><div><p className="eyebrow">Step 1</p><h2>Prepare a coach payout</h2><p className="muted">The earnings period is filled from each confirmed client payment. Only confirmed collections are included, and the payout amount is calculated automatically.</p></div>{selectedPayable ? <div className="owner-payout-amount"><span>Available now</span><strong>{inr.format(amountOf(selectedPayable.amount))}</strong><small>{selectedPayable.accrualCount} confirmed earning{selectedPayable.accrualCount === 1 ? '' : 's'}</small></div> : null}</div>
+          <div className="owner-payout-card-heading"><div><p className="eyebrow">Step 1</p><h2>Prepare a coach payout</h2><p className="muted">Payouts include confirmed client payments.</p></div>{selectedPayable ? <div className="owner-payout-amount"><span>Available now</span><strong>{inr.format(amountOf(selectedPayable.amount))}</strong><small>{selectedPayable.accrualCount} confirmed earning{selectedPayable.accrualCount === 1 ? '' : 's'}</small></div> : null}</div>
           <form className="finance-form owner-payout-form" onSubmit={create} noValidate>
             <label><span>Coach and payable amount</span><select name="coachPartyId" required value={selectedCoachPartyId} {...invalidProps('coachPartyId')} onChange={(event) => { const coachPartyId = event.currentTarget.value; setSelectedCoachPartyId(coachPartyId); setPayoutPeriod(periodFor(readyPayables.find((payable) => payable.coachPartyId === coachPartyId))); clearField('coachPartyId'); }}>{readyPayables.length ? readyPayables.map((row) => <option key={row.coachPartyId} value={row.coachPartyId}>{row.coachName} — {inr.format(amountOf(row.amount))} available</option>) : <option value="">No coach is ready to settle</option>}</select><FieldError id="coachPartyId-error" message={fieldErrors.coachPartyId} /></label>
             <label><span>Payment method</span><select name="method" {...invalidProps('method')}><option value="upi">UPI</option><option value="qr">QR</option><option value="phone">Phone</option><option value="other">Other</option></select><FieldError id="method-error" message={fieldErrors.method} /></label>
             <label><span>Earnings from</span><input name="periodStart" type="date" required value={payoutPeriod.periodStart} {...invalidProps('periodStart')} onChange={(event) => { setPayoutPeriod((period) => ({ ...period, periodStart: event.currentTarget.value })); clearField('periodStart'); }} /><FieldError id="periodStart-error" message={fieldErrors.periodStart} /></label>
             <label><span>Earnings to</span><input name="periodEnd" type="date" required value={payoutPeriod.periodEnd} {...invalidProps('periodEnd')} onChange={(event) => { setPayoutPeriod((period) => ({ ...period, periodEnd: event.currentTarget.value })); clearField('periodEnd'); }} /><FieldError id="periodEnd-error" message={fieldErrors.periodEnd} /></label>
-            <p className="payout-period-hint">✓ Dates are pre-filled from confirmed payment durations. You can adjust them before preparing the payout.</p>
+            <p className="payout-period-hint">Adjust the dates if you need a different payout period.</p>
             <button className="primary-button" disabled={busy || !readyPayables.length} data-state={stateOf('create-settlement')} aria-busy={stateOf('create-settlement') === 'submitting'}>{stateOf('create-settlement') === 'submitting' ? 'Preparing payout' : 'Prepare payout'}</button>
           </form>
         </section>
 
         <aside className="surface owner-confirmation-card">
-          {draftSettlements.length ? <><p className="eyebrow">Step 2 · action needed</p><h2>Confirm the transfer</h2><p className="muted">Enter the UTR/reference after you have paid the coach. This issues their payslip.</p>{draftSettlements.map((row) => row.payoutStatus !== 'pending' ? <div className="owner-confirmation-form" key={row.id} role="status"><div><strong>{row.coachName}</strong><span>{inr.format(amountOf(row.totalAmount))} · {row.periodStart}–{row.periodEnd}</span></div><p className="form-error">This payout was updated outside Earnings and needs reconciliation before a payslip can be issued.</p><button className="secondary-button" type="button" onClick={() => router.refresh()}>Refresh status</button></div> : <form className="owner-confirmation-form" key={row.id} onSubmit={(event) => confirm(event, row.id)} noValidate><div><strong>{row.coachName}</strong><span>{inr.format(amountOf(row.totalAmount))} · {row.periodStart}–{row.periodEnd}</span></div><label><span className="sr-only">Payout reference</span><input name={`utr-${row.id}`} aria-label={`Payout reference for ${row.coachName}`} placeholder="Enter UTR or payment reference" {...invalidProps(`utr-${row.id}`)} /><FieldError id={`utr-${row.id}-error`} message={fieldErrors[`utr-${row.id}`]} /></label><button className="primary-button" disabled={busy} data-state={stateOf(`confirm-${row.id}`)} aria-busy={stateOf(`confirm-${row.id}`) === 'submitting'}>{stateOf(`confirm-${row.id}`) === 'submitting' ? 'Confirming' : 'Confirm payout'}</button></form>)}</> : <><p className="eyebrow">Next step</p><h2>No transfer waiting</h2><p className="muted">Prepare a payout on the left. Once you send the money, return here to confirm its reference and issue the payslip.</p><div className="owner-confirmation-check">✓ <span>All prepared payouts are up to date</span></div></>}
+          {draftSettlements.length ? <><p className="eyebrow">Step 2 · action needed</p><h2>Confirm the transfer</h2><p className="muted">Enter the UTR/reference after you have paid the coach. This issues their payslip.</p>{draftSettlements.map((row) => row.payoutStatus !== 'pending' ? <div className="owner-confirmation-form" key={row.id} role="status"><div><strong>{row.coachName}</strong><span>{inr.format(amountOf(row.totalAmount))} · {row.periodStart}–{row.periodEnd}</span></div><p className="form-error">This payout was updated outside Earnings and needs reconciliation before a payslip can be issued.</p><button className="secondary-button" type="button" onClick={() => router.refresh()}>Refresh status</button></div> : <form className="owner-confirmation-form" key={row.id} onSubmit={(event) => confirm(event, row.id)} noValidate><div><strong>{row.coachName}</strong><span>{inr.format(amountOf(row.totalAmount))} · {row.periodStart}–{row.periodEnd}</span></div><label><span className="sr-only">Payout reference</span><input name={`utr-${row.id}`} aria-label={`Payout reference for ${row.coachName}`} placeholder="Enter UTR or payment reference" {...invalidProps(`utr-${row.id}`)} /><FieldError id={`utr-${row.id}-error`} message={fieldErrors[`utr-${row.id}`]} /></label><button className="primary-button" disabled={busy} data-state={stateOf(`confirm-${row.id}`)} aria-busy={stateOf(`confirm-${row.id}`) === 'submitting'}>{stateOf(`confirm-${row.id}`) === 'submitting' ? 'Confirming' : 'Confirm payout'}</button></form>)}</> : <><p className="eyebrow">Next step</p><h2>No transfer waiting</h2><p className="muted">Prepare a payout first. Once you send the money, return here to confirm its reference and issue the payslip.</p><div className="owner-confirmation-check">✓ <span>All prepared payouts are up to date</span></div></>}
         </aside>
       </div>
     </> : <><section className="finance-summary coach-earnings-summary" aria-label="Your earnings overview">

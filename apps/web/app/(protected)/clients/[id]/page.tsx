@@ -48,32 +48,37 @@ export default async function ClientIntakePage({ params, searchParams }: { param
   const latest = evaluations.at(-1);
   const checkIns = evaluations.filter((evaluation) => evaluation.type !== 'baseline');
   const nutritionHref = `/nutrition?tenantId=${encodeURIComponent(tenantId)}&clientId=${encodeURIComponent(params.id)}`;
-  const nextAction = baseline ? { href: '#check-in', label: 'Record check-in', copy: 'Capture a fresh set of measurements and see the change from the last snapshot.' } : { href: '#baseline', label: 'Record baseline', copy: 'Start the client journey with the measurements you will compare against.' };
 
   return <main className="dashboard-page client-progress-page">
     <NetworkNav tenantId={tenantId} />
-    <header className="client-progress-hero">
-      <div className="client-progress-copy"><Link className="client-back-link" href={`/clients?tenantId=${encodeURIComponent(tenantId)}`}>‹ All clients</Link><p className="eyebrow">Client progress</p><h1>{client.name}</h1><p>{baseline ? 'Keep the story current with a quick check-in.' : 'Set a clear starting point, then make every check-in meaningful.'}</p><div className="client-progress-actions"><a className="primary-button" href={nextAction.href}>{nextAction.label}</a><Link className="secondary-button" href={nutritionHref}>Nutrition journal</Link></div></div>
-      <div className="client-progress-metrics" aria-label="Client progress summary"><div><span>Today’s intake</span><strong>{nutrition.totals.calories}</strong><small>kcal · {nutrition.entries.length} items</small></div><div><span>Latest weight</span><strong>{measurement(latest, 'weight') ?? '—'}</strong><small>{latest ? `recorded ${formatShortDate(latest.evaluatedAt)}` : 'not recorded yet'}</small></div><div><span>Check-ins</span><strong>{checkIns.length}</strong><small>{baseline ? 'baseline complete' : 'baseline needed'}</small></div></div>
+    <header className="page-title record-title">
+      <div>
+        <Link className="text-link" href={`/clients?tenantId=${encodeURIComponent(tenantId)}`}>‹ All clients</Link>
+        <h1>{client.name}</h1>
+      </div>
+      <div className="client-progress-actions">
+        <Link className="secondary-button" href={nutritionHref}>Nutrition</Link>
+        <Link className="secondary-button" href={`/training?tenantId=${encodeURIComponent(tenantId)}&clientId=${encodeURIComponent(params.id)}`}>Training</Link>
+        <a className="primary-button" href={baseline ? '#check-in' : '#baseline'}>{baseline ? 'Record check-in' : 'Record baseline'}</a>
+      </div>
     </header>
-
+    <div className="client-progress-metrics" aria-label="Client progress summary"><div><span>Today’s intake</span><strong>{nutrition.totals.calories}</strong><small>kcal · {nutrition.entries.length} items</small></div><div><span>Latest weight</span><strong>{measurement(latest, 'weight') ?? '—'}</strong><small>{latest ? `recorded ${formatShortDate(latest.evaluatedAt)}` : 'No record'}</small></div><div><span>Check-ins</span><strong>{checkIns.length}</strong><small>{baseline ? 'Recorded' : 'No baseline'}</small></div></div>
     <div className="client-progress-layout">
       <div className="client-progress-main">
-        <section className="surface client-next-step"><div><p className="eyebrow">Next step</p><h2>{nextAction.label}</h2><p className="muted">{nextAction.copy}</p></div><a className="primary-button" href={nextAction.href}>{baseline ? 'New check-in' : 'Start baseline'}</a></section>
-        <section className="surface client-trajectory"><div className="section-heading"><div><p className="eyebrow">Progress</p><h2>Trajectory</h2></div><span className="count-label">{evaluations.length} snapshots</span></div><ProgressPanel tenantId={tenantId} clientId={params.id} initial={evaluations} /></section>
-        <section className="surface client-timeline"><div className="section-heading"><div><p className="eyebrow">Timeline</p><h2>Measurement history</h2></div></div>{evaluations.length ? <div className="client-timeline-list">{[...evaluations].reverse().map((evaluation) => <article className="client-timeline-event" key={evaluation.id}><time>{formatShortDate(evaluation.evaluatedAt)}</time><div><h3>{evaluation.type === 'baseline' ? 'Baseline captured' : 'Progress check-in'}</h3><p>{measurement(evaluation, 'weight') ? `${measurement(evaluation, 'weight')} kg` : 'Measurements saved'}{measurement(evaluation, 'bodyFatPct') ? ` · ${measurement(evaluation, 'bodyFatPct')}% body fat` : ''}</p>{evaluation.photosRemoved && <p>Photo removed</p>}</div><span>{deltaLabel(evaluation.deltas)}</span></article>)}</div> : <p className="client-empty-state">No measurements yet. Record a baseline to begin this client’s progress story.</p>}</section>
+        {evaluations.length > 0 && <section className="surface client-trajectory"><div className="section-heading"><div><h2>Weight trend</h2></div><span className="count-label">{evaluations.length} snapshots</span></div><ProgressPanel tenantId={tenantId} clientId={params.id} initial={evaluations} /></section>}
+        <section className="surface client-timeline"><div className="section-heading"><div><h2>Measurement history</h2></div></div>{evaluations.length ? <div className="client-timeline-list">{[...evaluations].reverse().map((evaluation) => <article className="client-timeline-event" key={evaluation.id}><time>{formatShortDate(evaluation.evaluatedAt)}</time><div><h3>{evaluation.type === 'baseline' ? 'Baseline captured' : 'Progress check-in'}</h3><p>{measurement(evaluation, 'weight') ? `${measurement(evaluation, 'weight')} kg` : 'Measurements saved'}{measurement(evaluation, 'bodyFatPct') ? ` · ${measurement(evaluation, 'bodyFatPct')}% body fat` : ''}</p>{evaluation.photosRemoved && <p>Photo removed</p>}</div><span>{deltaLabel(evaluation.deltas)}</span></article>)}</div> : <p className="client-empty-state">Record a baseline to start tracking progress.</p>}</section>
       </div>
       <aside className="client-progress-side">
-        <section className="surface client-nutrition-card"><p className="eyebrow">Nutrition</p><h2>{nutrition.totals.calories} kcal today</h2><p className="muted">{nutrition.entries.length ? `${nutrition.entries.length} foods logged · P ${nutrition.totals.proteinGrams}g` : 'No foods logged yet. Add the first meal in the nutrition journal.'}</p><Link className="text-link" href={nutritionHref}>Open nutrition journal <span>→</span></Link></section>
         <section className="surface client-record-card"><p className="eyebrow">Client setup</p><div><span>Baseline</span><strong>{baseline ? 'Complete' : 'Needed'}</strong></div><div><span>Photo consent</span><strong>{client.photoConsent ? 'Granted' : 'Not granted'}</strong></div><div><span>Client status</span><strong>{client.status}</strong></div></section>
         {hasRole(principal, 'OwnerAdmin') && (client.photoConsent || client.pendingPhotoDeletion) &&
           <WithdrawPhotos tenantId={tenantId} clientId={params.id} granted={client.photoConsent} />}
-        {coaches.length ? <section className="surface client-coach-card"><div className="section-heading"><div><p className="eyebrow">Responsibility</p><h2>Coach</h2></div></div><CoachAssignmentForm tenantId={tenantId} clientId={params.id} coaches={coaches} currentCoachId={client.coachPartyId} /></section> : null}
+        {coaches.length ? <details className="surface client-coach-card">
+          <summary>{client.coachName ?? 'Assign a coach'} <span>Change coach</span></summary><CoachAssignmentForm tenantId={tenantId} clientId={params.id} coaches={coaches} currentCoachId={client.coachPartyId} /></details> : null}
       </aside>
     </div>
 
     <section id="baseline" className="surface client-capture-section"><div className="client-capture-intro"><p className="eyebrow">{baseline ? 'Baseline on file' : 'Step 1 · Baseline'}</p><h2>{baseline ? 'Refresh the starting record' : 'Capture the starting point'}</h2><p className="muted">Use consistent conditions—same time of day, scale, and method—so future comparisons are useful.</p>{!client.photoConsent ? <p className="client-consent-note">Progress photos are off until the client grants photo consent.</p> : null}</div><BaselineForm tenantId={tenantId} clientId={params.id} photoConsent={client.photoConsent} /></section>
-    <section id="check-in" className="surface client-capture-section"><div className="client-capture-intro"><p className="eyebrow">Step 2 · Check-in</p><h2>Record today’s progress</h2><p className="muted">A new snapshot preserves the deltas from the prior evaluation and updates the trajectory above.</p></div><EvaluationForm tenantId={tenantId} clientId={params.id} photoConsent={client.photoConsent} /></section>
+    <section id="check-in" className="surface client-capture-section"><div className="client-capture-intro"><p className="eyebrow">Step 2 · Check-in</p><h2>Record today’s progress</h2><p className="muted">Compare today’s measurements with the previous evaluation.</p></div><EvaluationForm tenantId={tenantId} clientId={params.id} photoConsent={client.photoConsent} /></section>
     <section className="surface client-feedback-section"><div><p className="eyebrow">Client voice</p><h2>How did this session feel?</h2><p className="muted">Capture feedback while it is still fresh.</p></div><SatisfactionForm tenantId={tenantId} clientId={params.id} /></section>
   </main>;
 }

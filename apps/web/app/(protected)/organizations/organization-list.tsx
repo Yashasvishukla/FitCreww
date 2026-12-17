@@ -1,5 +1,6 @@
 'use client';
 
+import { Icon } from '../../design';
 import { useMemo, useState } from 'react';
 import { OrganizationCoachAssignmentForm } from './coach-assignment-form';
 
@@ -35,10 +36,9 @@ export function OrganizationList({ tenantId, organizations }: { tenantId: string
 
   return <>
     <div className="directory-toolbar">
-      <label className="directory-search"><span className="sr-only">Search organizations</span><span aria-hidden="true">⌕</span><input value={query} onChange={(event) => updateQuery(event.target.value)} placeholder="Search organizations" /></label>
+      <label className="directory-search"><span className="sr-only">Search organizations</span><Icon name="search" size={19} /><input type="search" value={query} onChange={(event) => updateQuery(event.target.value)} placeholder="Search organizations" /></label>
       <label className="directory-filter"><span className="sr-only">Filter organizations</span><select value={status} onChange={(event) => updateStatus(event.target.value)}><option value="all">All statuses</option><option value="active">Active</option><option value="inactive">Inactive</option><option value="archived">Archived</option></select></label>
     </div>
-    <div className="directory-summary"><span>{filtered.length} {filtered.length === 1 ? 'organization' : 'organizations'}</span><span>{query || status !== 'all' ? 'Filtered results' : 'Sorted by name'}</span></div>
     {visible.length ? <div className="organization-list">{visible.map((organization) => {
       const assigned = organization.coaches.filter((coach) => organization.assignedCoachPartyIds.includes(coach.partyId));
       const available = organization.coaches.filter((coach) => !organization.assignedCoachPartyIds.includes(coach.partyId));

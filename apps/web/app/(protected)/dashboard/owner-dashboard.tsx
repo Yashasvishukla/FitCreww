@@ -1,77 +1,112 @@
-'use client';
-
 import Link from 'next/link';
-import { getOwnerDashboard } from '@fitcrew/db';
+import type { getOwnerDashboard } from '@fitcrew/db';
+import { Icon, Initials, type IconName } from '../../design';
+import { Dropdown } from '../dropdown';
+import { EarningsRange } from './earnings-range';
+import { ActivityChart } from './activity-chart';
 
 type Dashboard = Awaited<ReturnType<typeof getOwnerDashboard>>;
 const inr = new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', maximumFractionDigits: 0 });
+const formatDay = (date: string) => new Date(date).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', timeZone: 'UTC' });
+const numberOf = (value: number, noun: string) => `${value} ${noun}${value === 1 ? '' : 's'}`;
 
 export function OwnerDashboard({ tenantId, data }: { tenantId: string; data: Dashboard }) {
   const link = (path: string) => `${path}?tenantId=${encodeURIComponent(tenantId)}`;
-  const exceptionCount = Object.values(data.exceptions).reduce((total, rows) => total + rows.length, 0);
-  const weekLabel = new Intl.DateTimeFormat('en-IN', { day: 'numeric', month: 'short' }).format(new Date(data.period.weekStarting));
+  const { kpis, exceptions, period, activity, coaches, organizations } = data;
+  const today = data.refreshedAt.slice(0, 10);
+  const date = new Date(today).toLocaleDateString('en-GB', { dateStyle: 'full', timeZone: 'UTC' });
+  const tasks: { id: string; icon: IconName; label: string; count: number; tone: string }[] = [
+    { id: 'evaluations', icon: 'clipboard', label: 'Evaluations due', count: exceptions.overdueEvaluations.length, tone: 'orange' },
+    { id: 'subscriptions', icon: 'clock', label: 'Expired subscriptions', count: exceptions.lapsedSubscriptions.length, tone: 'rose' },
+    { id: 'inactive', icon: 'people', label: 'Inactive clients', count: exceptions.inactiveClients.length, tone: 'blue' },
+    { id: 'payouts', icon: 'wallet', label: 'Coach payouts', count: exceptions.unsettledPayables.length, tone: 'purple' },
+  ];
+  const pending = tasks.filter(task => task.count > 0);
+  const range = [period.earningsFrom, period.earningsTo].map(day =>
+    day.slice(0, 4) === today.slice(0, 4) ? formatDay(day) : formatDay(day) + ' ' + day.slice(0, 4)
+  ).join(' – ');
+  const review = link('/dashboard/exceptions');
 
   return <>
-    <section className="dashboard-hero" aria-labelledby="dashboard-hero-title">
-      <div className="dashboard-hero-copy">
-        <p className="eyebrow">Owner overview</p>
-        <h2 id="dashboard-hero-title">Run the business<br /><em>with clarity.</em></h2>
-        <p>Revenue, coach payouts, and client follow-ups—only the numbers that need your attention.</p>
+    <header className="page-title">
+      <div><h1>Overview</h1><time dateTime={today}>{date}</time></div>
+      <div className="page-actions">
+        <Link className="secondary-button" href={link('/training')}><Icon name="dumbbell" size={18} />Log session</Link>
+        <Dropdown primary label="Quick add" trigger={<><Icon name="plus" size={18} />Quick add</>}>
+          <Link href={link('/clients') + '&add=1'}><Icon name="people" />Add client</Link>
+          <Link href={link('/coaches') + '&add=1'}><Icon name="person" />Invite coach</Link>
+          <Link href={link('/organizations') + '&add=1'}><Icon name="building" />Add organization</Link>
+          <Link href={link('/money') + '#collection'}><Icon name="wallet" />Record payment</Link>
+        </Dropdown>
       </div>
-      <div className="hero-briefing" aria-label="Network snapshot">
-        <div><span>Active clients</span><strong>{data.kpis.activeClients}</strong></div>
-        <div><span>Sessions this week</span><strong>{data.kpis.sessionsThisWeek}</strong></div>
-        <div className={exceptionCount ? 'hero-briefing-alert' : 'hero-briefing-clear'}><span>{exceptionCount ? 'Needs attention' : 'All clear'}</span><strong>{exceptionCount || 0}</strong></div>
-      </div>
-    </section>
+    </header>
+    <div className="overview">
+      <section className="stats" aria-label="Business metrics">
+        <Metric label="Active clients" value={String(kpis.activeClients)} icon="people" tone="blue" href={link('/clients')} />
+        <Metric label="Sessions this week" value={String(kpis.sessionsThisWeek)} icon="dumbbell" tone="purple" href={link('/training')} />
+        <Metric label="Monthly revenue" value={inr.format(kpis.revenueThisMonth)} icon="revenue" tone="green" href={link('/money')} />
+        <Metric label="Payouts due" value={inr.format(kpis.outstandingPayables)} icon="wallet" tone="orange" href={review + '#payouts'} />
+      </section>
 
-    <div className="dashboard-actions" aria-label="Quick actions">
-      <Link className="action-pill action-pill-primary" href={link('/clients')}>Enrol client</Link>
-      <Link className="action-pill" href={link('/coaches')}>Invite coach</Link>
-      <Link className="action-pill" href={link('/organizations')}>Add organization</Link>
-      <Link className="action-pill" href={link('/money')}>Record payment</Link>
+      <div className="overview-row">
+        <ActivityChart days={activity.dailySessions} />
+        <section className="summary-panel task-panel">
+          <div className="panel-title"><h2>Needs attention</h2><Link href={review}>View all</Link></div>
+          {pending.length ? pending.map(task => <Link className="task-row" key={task.id} href={review + '#' + task.id}>
+            <span className={'symbol ' + task.tone}><Icon name={task.icon} /></span>
+            {task.label}<strong>{task.count}</strong><Icon name="right" size={16} />
+          </Link>) : <p className="blank-message">You’re all caught up.</p>}
+        </section>
+      </div>
+
+      <div className="overview-row">
+        <section className="summary-panel">
+          <div className="panel-title"><h2>Recent sessions</h2><Link href={link('/training')}>Training <Icon name="right" size={14} /></Link></div>
+          {activity.recentSessions.length ? activity.recentSessions.map(session =>
+            <Link className="summary-row" key={session.id} href={link('/training') + '&clientId=' + session.clientId}>
+              <Initials name={session.clientName} /><strong>{session.clientName}</strong>
+              <span>{session.sessionDate === today ? 'Today' : formatDay(session.sessionDate)} · {session.startTime}</span>
+              <Icon name="right" size={16} />
+            </Link>) : <p className="blank-message">No sessions in the last 30 days.</p>}
+        </section>
+        <section id="earnings" className="summary-panel commission">
+          <div className="panel-title"><h2>Net earnings</h2></div>
+          <p>Commission from confirmed payments</p>
+          <div className="commission-values">
+            <div>{range}<strong>{inr.format(kpis.ownerEarningsForRange)}</strong></div>
+            <div>All time<strong>{inr.format(kpis.ownerEarningsOverall)}</strong></div>
+          </div>
+          <EarningsRange tenantId={tenantId} from={period.earningsFrom} to={period.earningsTo} />
+        </section>
+      </div>
+
+      <div className="overview-row team-row">
+        <section className="summary-panel">
+          <div className="panel-title"><h2>Coaches</h2><Link href={link('/coaches')}>View all</Link></div>
+          {coaches.length ? coaches.slice(0, 4).map(coach =>
+            <div className="summary-row" key={coach.coachPartyId}>
+              <Initials name={coach.name} /><strong>{coach.name}<small>{numberOf(coach.activeClients, 'client')} · {numberOf(coach.sessionsThisWeek, 'session')} this week</small></strong>
+              <span>{coach.outstandingPayable ? inr.format(coach.outstandingPayable) + ' due' : 'Settled'}</span>
+            </div>) : <p className="blank-message">No coaches yet. <Link href={link('/coaches') + '&add=1'}>Invite a coach</Link></p>}
+        </section>
+        <section className="summary-panel">
+          <div className="panel-title"><h2>Organizations</h2><Link href={link('/organizations')}>View all</Link></div>
+          {organizations.length ? organizations.slice(0, 4).map(org =>
+            <div className="summary-row" key={org.organizationId}>
+              <span className="symbol purple"><Icon name="building" /></span>
+              <strong>{org.name}<small>{numberOf(org.members, 'member')} · {org.coaches} {org.coaches === 1 ? 'coach' : 'coaches'}</small></strong>
+              <span>{org.agreementStatus}</span>
+            </div>) : <p className="blank-message">No active organizations.</p>}
+        </section>
+      </div>
+      <p className="dashboard-refresh">Updated {new Date(data.refreshedAt).toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata', hour: 'numeric', minute: '2-digit' })} IST · <a href={link('/dashboard') + (period.earningsFrom === period.monthStarting && period.earningsTo === today ? '' : `&earningsFrom=${period.earningsFrom}&earningsTo=${period.earningsTo}`)}>Refresh</a></p>
     </div>
-
-    <section className="dashboard-summary" aria-label="Business metrics">
-      <Metric label="Revenue this month" value={inr.format(data.kpis.revenueThisMonth)} detail="Confirmed client payments" tone="purple" />
-      <Metric label="Coach payouts due" value={inr.format(data.kpis.outstandingPayables)} detail={data.kpis.outstandingPayables ? 'Ready to settle' : 'Nothing due'} tone="orange" />
-      <Metric label="Sessions this week" value={String(data.kpis.sessionsThisWeek)} detail={`Since ${weekLabel}`} tone="green" />
-      <Metric label="Client follow-up" value={String(exceptionCount)} detail={exceptionCount ? 'Items require a decision' : 'No issues today'} tone="blue" />
-    </section>
-
-    <section className="surface owner-earnings-card" aria-labelledby="owner-earnings-title">
-      <div>
-        <p className="eyebrow">Owner earnings</p>
-        <h2 id="owner-earnings-title">Net earnings retained</h2>
-        <p className="muted">Your commission from confirmed client payments.</p>
-      </div>
-      <form className="owner-earnings-range" action="/dashboard" method="get">
-        <input type="hidden" name="tenantId" value={tenantId} />
-        <label><span>From</span><input type="date" name="earningsFrom" defaultValue={data.period.earningsFrom} max={data.period.earningsTo} /></label>
-        <label><span>To</span><input type="date" name="earningsTo" defaultValue={data.period.earningsTo} min={data.period.earningsFrom} /></label>
-        <button className="secondary-button" type="submit">Apply</button>
-      </form>
-      <div className="owner-earnings-values">
-        <div><span>Selected period</span><strong>{inr.format(data.kpis.ownerEarningsForRange)}</strong><small>{data.period.earningsFrom} to {data.period.earningsTo}</small></div>
-        <div><span>All time</span><strong>{inr.format(data.kpis.ownerEarningsOverall)}</strong><small>Confirmed earnings to date</small></div>
-      </div>
-    </section>
-
-    <section className="surface attention-card" aria-labelledby="attention-title"><div className="section-heading"><div><p className="eyebrow">Action queue</p><h2 id="attention-title">{exceptionCount ? `${exceptionCount} items need your attention` : 'No action required today'}</h2></div>{exceptionCount ? <Link className="text-link" href={link('/dashboard/exceptions')}>Review all</Link> : null}</div>{exceptionCount ? <div className="exception-list">{data.exceptions.lapsedSubscriptions.length ? <Exception href={link('/dashboard/exceptions')} count={data.exceptions.lapsedSubscriptions.length} title="Subscriptions expired" detail="Renew or close" /> : null}{data.exceptions.overdueEvaluations.length ? <Exception href={link('/dashboard/exceptions')} count={data.exceptions.overdueEvaluations.length} title="Evaluations overdue" detail="Schedule a check-in" /> : null}{data.exceptions.inactiveClients.length ? <Exception href={link('/dashboard/exceptions')} count={data.exceptions.inactiveClients.length} title="Clients inactive" detail="No session in 30 days" /> : null}{data.exceptions.unsettledPayables.length ? <Exception href={link('/earnings')} count={data.exceptions.unsettledPayables.length} title="Coach payouts" detail="Ready to settle" /> : null}</div> : <p className="muted">No expired subscriptions, overdue evaluations, inactive clients, or coach payouts to review.</p>}</section>
-
-    <section className="dashboard-bento">
-      <article className="surface pulse-card"><div className="section-heading"><div><p className="eyebrow">This week</p><h2>Coaching activity</h2></div><span className="live-dot">Live</span></div><div className="pulse-stat-grid"><div><strong>{data.kpis.sessionsThisWeek}</strong><span>sessions logged</span></div><div><strong>{data.kpis.evaluationsDue}</strong><span>evaluations due</span></div></div>{data.activity.recentSessions.length ? <div className="pulse-activity" aria-label="Recent training activity">{data.activity.recentSessions.map((session) => <div key={`${session.clientName}-${session.sessionDate}-${session.startTime}`}><strong>{session.clientName}</strong><span>{new Date(`${session.sessionDate}T00:00:00`).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })} · {session.startTime}</span></div>)}</div> : <p className="pulse-note">No sessions have been logged in the last 30 days.</p>}</article>
-      <article className="surface network-card"><div className="section-heading"><div><p className="eyebrow">Coach network</p><h2>Coaches at a glance</h2></div><Link className="text-link" href={link('/coaches')}>See all</Link></div><div className="data-list">{data.coaches.length ? data.coaches.slice(0, 4).map((coach) => <article className="data-row" key={coach.coachPartyId}><div className="person-line"><span className="avatar avatar-blue">{coach.name.slice(0, 1).toUpperCase()}</span><div><h3>{coach.name}</h3><p className="muted">{coach.activeClients} clients · {coach.sessionsThisWeek} this week</p></div></div><strong>{coach.outstandingPayable ? inr.format(coach.outstandingPayable) : 'Settled'}</strong></article>) : <p className="muted">Invite your first coach to start building the network.</p>}</div></article>
-      <article className="surface network-card"><div className="section-heading"><div><p className="eyebrow">Partner network</p><h2>Organizations</h2></div><Link className="text-link" href={link('/organizations')}>See all</Link></div><div className="data-list">{data.organizations.length ? data.organizations.slice(0, 4).map((organization) => <article className="data-row" key={organization.organizationId}><div className="person-line"><span className="avatar avatar-purple">{organization.name.slice(0, 1).toUpperCase()}</span><div><h3>{organization.name}</h3><p className="muted">{organization.members} members · {organization.coaches} coaches</p></div></div><span className="status-label">{organization.agreementStatus}</span></article>) : <p className="muted">No active organizations yet.</p>}</div></article>
-    </section>
-    <p className="dashboard-refresh">Last refreshed {new Date(data.refreshedAt).toLocaleString('en-IN')} · <Link href={link('/dashboard')}>Refresh</Link></p>
   </>;
 }
 
-function Metric({ label, value, detail, tone }: { label: string; value: string; detail: string; tone: string }) {
-  return <article className={`metric-card metric-${tone}`}><span className="metric-mark" aria-hidden="true" /><span>{label}</span><strong>{value}</strong><small>{detail}</small></article>;
-}
-
-function Exception({ href, count, title, detail }: { href: string; count: number; title: string; detail: string }) {
-  return <Link href={href} className="exception-row"><strong>{count}</strong><span><b>{title}</b><small>{detail}</small></span><i aria-hidden="true">›</i></Link>;
+function Metric({ label, value, icon, tone, href }: { label: string; value: string; icon: IconName; tone: string; href: string }) {
+  return <Link href={href} className="stat">
+    <span className={'symbol ' + tone}><Icon name={icon} size={22} /></span>
+    <span>{label}</span><strong>{value}</strong>
+  </Link>;
 }

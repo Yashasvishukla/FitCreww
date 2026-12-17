@@ -28,16 +28,16 @@ export function CoachTermsForm({ tenantId, engagementId, rate, lifespan }: { ten
   return (
     <form className="terms-form coach-terms-form" onSubmit={submit}>
       <label>
-        <span>Rate</span>
+        <span>Rate (%)</span>
         <input name="rate" defaultValue={rate} inputMode="decimal" required aria-label="Commission rate percentage" />
       </label>
       <label>
-        <span>Lifespan</span>
+        <span>Commission term</span>
         <select name="lifespan" defaultValue={lifespan} aria-label="Commission lifespan">
           {[1, 3, 6, 8, 12].map((value) => <option key={value} value={value}>{value} months</option>)}
         </select>
       </label>
-      <button className="secondary-button" type="submit" disabled={state === 'saving'} data-state={state} aria-busy={state === 'saving'}>{state === 'saving' ? 'Saving' : 'Save'}</button>
+      <button className="secondary-button" type="submit" disabled={state === 'saving'} data-state={state} aria-busy={state === 'saving'}>{state === 'saving' ? 'Saving' : state === 'saved' ? 'Saved' : 'Save'}</button>
       {state === 'failed' ? <span className="coach-terms-status" data-state="failed" role="status">Failed</span> : null}
     </form>
   );

@@ -21,13 +21,7 @@ export default async function TrainingPage({ searchParams }: { searchParams: { t
   return (
     <main className="dashboard-page training-page">
       <NetworkNav tenantId={tenantId} />
-      <header className="training-hero">
-        <div>
-          <p className="eyebrow">Training</p>
-          <h1>Training</h1>
-          <p>{canEditTraining ? 'Log sessions, evolve plans, and keep evaluations moving without leaving the coach flow.' : 'Review completed workouts and training activity for your organization.'}</p>
-        </div>
-      </header>
+      <header className="page-title"><h1>Training</h1></header>
       {loadError || !dashboard ? (
         <AccessFallback
           tenantId={tenantId}
@@ -37,7 +31,7 @@ export default async function TrainingPage({ searchParams }: { searchParams: { t
           primaryHref="/dashboard"
           primaryLabel="Go to workspace"
         />
-      ) : <TrainingWorkspace tenantId={tenantId} dashboard={dashboard} canEdit={canEditTraining} showWorkoutHistory={hasRole(principal, 'OwnerAdmin')} />}
+      ) : <TrainingWorkspace key={searchParams.clientId} initialClientId={searchParams.clientId} tenantId={tenantId} dashboard={dashboard} canEdit={canEditTraining} showWorkoutHistory={hasRole(principal, 'OwnerAdmin')} />}
     </main>
   );
 }

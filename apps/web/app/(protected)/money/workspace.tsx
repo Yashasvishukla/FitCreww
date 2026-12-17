@@ -97,6 +97,13 @@ export function MoneyWorkspace({ tenantId, initial, checkoutMode }: { tenantId: 
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const [actionStates, setActionStates] = useState<Record<string, ActionState>>({});
   const [proofNames, setProofNames] = useState<Record<string, string>>({});
+  const [paymentQuery, setPaymentQuery] = useState('');
+  const [paymentStatus, setPaymentStatus] = useState('all');
+  const [limit, setLimit] = useState(6);
+  const matchingPayments = initial.payments.filter(payment =>
+    (paymentStatus === 'all' || payment.status === paymentStatus) &&
+    [payment.clientName, payment.coachName, payment.utr].some(field =>
+      (field ?? '').toLowerCase().includes(paymentQuery.trim().toLowerCase())));
   const [busy, setBusy] = useState(false);
   const [selectedSubscriptionIdState, setSelectedSubscriptionId] = useState(initial.collectionsDue[0]?.id ?? '');
   const [collectedSubscriptionIds, setCollectedSubscriptionIds] = useState<Set<string>>(new Set());
@@ -104,6 +111,10 @@ export function MoneyWorkspace({ tenantId, initial, checkoutMode }: { tenantId: 
   // Once a payment is created, its installment leaves this selector. The record
   // remains visible in the monthly activity list below.
   const availableSubscriptions = scheduledSubscriptions.filter((subscription) => subscription.paymentStatus === 'unpaid' && !collectedSubscriptionIds.has(subscription.id));
+  const nameCounts = new Map<string, number>();
+  for (const { clientName } of availableSubscriptions) {
+    nameCounts.set(clientName, (nameCounts.get(clientName) ?? 0) + 1);
+  }
   const collectableSubscriptions = availableSubscriptions.filter((subscription) => subscription.canCollect);
   const isInReportingPeriod = (value: string | null) => value !== null && value >= initial.reportingPeriod.start && value < initial.reportingPeriod.end;
   const collectionPayments = initial.payments.filter((payment) => payment.purpose !== 'coach_payout');
@@ -130,9 +141,6 @@ export function MoneyWorkspace({ tenantId, initial, checkoutMode }: { tenantId: 
   const today = new Date();
   const currentMonthKey = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}`;
   const isCurrentMonth = initial.reportingPeriod.key === currentMonthKey;
-  const periodStart = new Date(`${initial.reportingPeriod.key}-01T00:00:00`);
-  const periodEnd = new Date(periodStart.getFullYear(), periodStart.getMonth() + 1, 0);
-  const periodRange = `${periodStart.toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })} – ${periodEnd.toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })}`;
   const coachClientPayments = initial.payments.filter((payment) => payment.purpose === 'client_subscription');
   const awaitingVerification = coachClientPayments.filter((payment) => payment.status === 'pending');
   const verifiedPayments = coachClientPayments.filter((payment) => payment.status === 'confirmed');
@@ -389,16 +397,8 @@ export function MoneyWorkspace({ tenantId, initial, checkoutMode }: { tenantId: 
 
   return (
     <div className="finance-workspace">
-      <section className="money-period-bar" aria-label="Monthly reporting period">
-        <div className="money-period-copy">
-          <div className="money-period-kicker">
-            <span className="money-period-icon" aria-hidden="true">▦</span>
-            <p className="eyebrow">Monthly report</p>
-            {isCurrentMonth ? <span className="money-period-live">Current month</span> : <span className="money-period-archive">Past month</span>}
-          </div>
-          <h2>Viewing {initial.reportingPeriod.label}</h2>
-          <p>{periodRange} · All collections and activity are grouped by calendar month.</p>
-        </div>
+      <header className="page-title">
+        <h1>Money</h1>
         <div className="money-period-controls" role="group" aria-label="Change reporting month">
           <div className="month-switcher">
             <button type="button" className="month-switcher-button" onClick={() => changeMonth(-1)} aria-label="View previous month">
@@ -411,35 +411,40 @@ export function MoneyWorkspace({ tenantId, initial, checkoutMode }: { tenantId: 
           </div>
           {!isCurrentMonth ? <button type="button" className="month-current-button" onClick={goToCurrentMonth} aria-label="View current month">Today</button> : null}
         </div>
-      </section>
+      </header>
       <section className="finance-summary" aria-label="Collections overview">
-        <FinanceMetric label={`Collected in ${initial.reportingPeriod.label}`} value={inr.format(confirmedTotal)} detail="Confirmed inflow" tone="blue" />
-        <FinanceMetric label={`To verify in ${initial.reportingPeriod.label}`} value={inr.format(pending.reduce((total, payment) => total + amountOf(payment.amount), 0))} detail={`${pending.length} payment${pending.length === 1 ? '' : 's'} awaiting review`} tone="orange" />
-        <FinanceMetric label={`${initial.reportingPeriod.label} activity`} value={String(initial.payments.length)} detail={initial.payments.length ? 'Created or confirmed in this period' : 'No activity yet'} tone="purple" />
-        <FinanceMetric label="Ready to collect now" value={String(collectableSubscriptions.length)} detail={checkoutDetail} tone={gatewayPending.length ? 'orange' : 'green'} />
+        <FinanceMetric label="Collected" value={inr.format(confirmedTotal)} detail="Confirmed inflow" tone="blue" />
+        <FinanceMetric label="Awaiting review" value={inr.format(pending.reduce((total, payment) => total + amountOf(payment.amount), 0))} detail={`${pending.length} payment${pending.length === 1 ? '' : 's'} awaiting review`} tone="orange" />
+        <FinanceMetric label="Payment records" value={String(initial.payments.length)} detail={initial.payments.length ? 'Created or confirmed in this period' : 'No activity yet'} tone="purple" />
+        <FinanceMetric label="Ready to collect" value={String(collectableSubscriptions.length)} detail={checkoutDetail} tone={gatewayPending.length ? 'orange' : 'green'} />
       </section>
 
-      <div className="finance-command-grid">
+      <div className="finance-command-grid" id="collection">
         <section className={`finance-command${selectedSubscription ? '' : ' finance-command-empty'}`}>
           <div>
-            <p className="eyebrow">Subscription schedule</p>
-            <h2>Review this month’s installment.</h2>
-            <p>The client and installment below always match the month you are viewing. Confirmed collections flow into coach earnings automatically.</p>
+
+            <h2>Client payment</h2>
+            <p>Choose a subscription to review the amount due. Confirmed payments update coach earnings.</p>
           </div>
           <form className="finance-form" onSubmit={acceptClientPayment} noValidate>
-            <label className="finance-subscription-field">
-              {availableSubscriptions.length ? <><span>Client subscription</span><select name="subscriptionId" aria-label="Client subscription" value={selectedSubscriptionId} {...invalidProps('subscriptionId')} onChange={(event) => {
+            <div className="finance-subscription-field">
+              {availableSubscriptions.length ? <><label htmlFor="subscriptionId"><span>Client subscription</span></label>
+              <select id="subscriptionId" name="subscriptionId" value={selectedSubscriptionId} {...invalidProps('subscriptionId')} onChange={(event) => {
                 setSelectedSubscriptionId(event.currentTarget.value);
                 clearField('subscriptionId');
               }}>
                 {availableSubscriptions.map((subscription) => (
                   <option key={subscription.id} value={subscription.id}>
-                    {subscription.clientName} · {subscription.coachName ? `Coach: ${subscription.coachName} · ` : ''}{subscription.billingCadence === 'monthly' ? `Month ${subscription.installmentNumber}/${subscription.installmentCount} · ` : ''}{inr.format(amountOf(subscription.price))}
+                    {subscription.clientName} · {inr.format(amountOf(subscription.price))}
+                    {(nameCounts.get(subscription.clientName) ?? 0) > 1 && [
+                      subscription.coachName,
+                      subscription.billingCadence === 'monthly' ? `Month ${subscription.installmentNumber}/${subscription.installmentCount}` : 'Full package',
+                    ].filter(Boolean).map(detail => ` · ${detail}`).join('')}
                   </option>
                 ))}
               </select><FieldError id="subscriptionId-error" message={fieldErrors.subscriptionId} /></> : null}
               {selectedSubscription ? <div className="collection-plan" aria-label="Selected payment plan"><div className="collection-plan-title"><strong>{selectedSubscription.billingCadence === 'monthly' ? `Installment ${selectedSubscription.installmentNumber} of ${selectedSubscription.installmentCount}` : 'Full package'}</strong><b>{inr.format(amountOf(selectedSubscription.price))}</b></div><dl><div><dt>Coach</dt><dd>{selectedSubscription.coachName ?? 'Not assigned'}</dd></div><div><dt>Scheduled for</dt><dd>{new Date(selectedSubscription.billingPeriodStart).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })} – {new Date(selectedSubscription.billingPeriodEnd).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })}</dd></div><div><dt>Payment status</dt><dd className={`collection-status ${selectedSubscription.paymentStatus}`}>{selectedSubscription.paymentStatus}</dd></div><div><dt>Balance after this</dt><dd>{inr.format(Math.max(0, amountOf(selectedSubscription.remainingBalance) - amountOf(selectedSubscription.price)))}</dd></div></dl></div> : <div className="collection-empty"><strong>{scheduledSubscriptions.length ? 'All installments are already recorded.' : 'No installment is scheduled for this month.'}</strong><span>{scheduledSubscriptions.length ? 'Paid and pending installments appear in the payment activity below.' : 'Choose another month to review its subscription schedule.'}</span></div>}
-            </label>
+            </div>
             <button className="primary-button checkout-button" disabled={busy || !selectedCanCollect || checkoutMode === 'unavailable'} data-state={stateOf('client-payment')} aria-busy={stateOf('client-payment') === 'submitting'}>
               {stateOf('client-payment') === 'submitting' ? 'Recording test payment…' : checkoutMode === 'mock' && selectedCanCollect ? `Record ${inr.format(amountOf(selectedSubscription?.price ?? '0'))} test payment →` : checkoutMode === 'unavailable' ? 'Checkout needs setup' : !selectedSubscription ? 'No payment to collect' : selectedCanCollect ? 'Continue to checkout →' : 'Not available to collect'}
             </button>
@@ -450,16 +455,20 @@ export function MoneyWorkspace({ tenantId, initial, checkoutMode }: { tenantId: 
       {error ? <p className="form-error finance-error" role="alert">{error}</p> : null}
 
       {initial.ownerAccess ? <section className="surface finance-records">
-        <div className="section-heading">
-          <div>
-            <p className="eyebrow">Verification queue</p>
-            <h2>Payment records</h2>
-            <p className="muted">Payment activity in {initial.reportingPeriod.label}. Confirmations create the ledger event and commission snapshot.</p>
-          </div>
-          <span className="count-label">{initial.payments.length}</span>
+        <div className="records-title">
+          <h2>Payment records</h2>
+          <input type="search" aria-label="Search payments" placeholder="Name, coach or UTR" value={paymentQuery}
+            onChange={event => { setPaymentQuery(event.target.value); setLimit(6); }} />
+          <select aria-label="Filter by payment status" value={paymentStatus}
+            onChange={event => { setPaymentStatus(event.target.value); setLimit(6); }}>
+            <option value="all">All statuses</option>
+            <option value="pending">Pending</option>
+            <option value="confirmed">Confirmed</option>
+            <option value="reversed">Reversed</option>
+          </select>
         </div>
         <div className="finance-record-list">
-          {initial.payments.length ? initial.payments.map((payment) => {
+          {matchingPayments.length ? matchingPayments.slice(0, limit).map((payment) => {
             const plan = payment.subscriptionId ? plansById.get(payment.subscriptionId) : undefined;
             return <article className="finance-record" key={payment.id}>
               <div className="finance-record-main">
@@ -467,6 +476,8 @@ export function MoneyWorkspace({ tenantId, initial, checkoutMode }: { tenantId: 
                 <div>
                   <h3>{payment.clientName}</h3>
                   <p>{payment.purpose.replaceAll('_', ' ')} · {payment.gatewayProvider ? 'ONLINE PAYMENT' : payment.method.toUpperCase()} · {new Date(payment.createdAt).toLocaleString('en-IN')}</p>
+                  {(payment.installmentNumber || plan || payment.coachName || payment.accrual) && <details className="record-breakdown">
+                  <summary>Payment details</summary>
                   {payment.installmentNumber ? <small>Installment {payment.installmentNumber} of {plan?.installmentCount ?? '—'}{payment.billingPeriodStart && payment.billingPeriodEnd ? ` · ${new Date(payment.billingPeriodStart).toLocaleDateString('en-IN')} to ${new Date(payment.billingPeriodEnd).toLocaleDateString('en-IN')}` : ''}</small> : null}
                   {plan ? <small>Plan balance remaining: {inr.format(amountOf(plan.remainingBalance))} · {plan.remainingInstallmentCount} installment{plan.remainingInstallmentCount === 1 ? '' : 's'} remaining</small> : null}
                   {payment.coachName ? <small>Assigned coach: {payment.coachName}</small> : null}
@@ -478,6 +489,7 @@ export function MoneyWorkspace({ tenantId, initial, checkoutMode }: { tenantId: 
                       {payment.accrual.withinLifespan ? `window ends ${new Date(payment.accrual.windowEndAt).toLocaleDateString('en-IN')}` : 'commission window expired'}
                     </small>
                   ) : null}
+                  </details>}
                 </div>
               </div>
               <strong className="finance-amount">{inr.format(amountOf(payment.amount))}</strong>
@@ -523,7 +535,10 @@ export function MoneyWorkspace({ tenantId, initial, checkoutMode }: { tenantId: 
                 </details>
               ) : null}
             </article>;
-          }) : <p className="muted">No payment records yet. Record a client payment to begin the audit trail.</p>}
+          }) : <p className="muted">{initial.payments.length ? 'No payments match your filters.' : 'No payments recorded this month.'}</p>}
+          {matchingPayments.length > limit && <button type="button" className="secondary-button" onClick={() => setLimit(limit + 6)}>
+            Show more ({matchingPayments.length - limit} remaining)
+          </button>}
         </div>
       </section> : <section className="surface finance-records coach-payment-status">
         <div className="section-heading">
