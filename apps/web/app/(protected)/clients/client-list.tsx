@@ -13,6 +13,7 @@ export function ClientList({ tenantId, clients, organizations, showTrainingActio
   tenantId: string; clients: readonly Client[]; organizations: readonly Organization[]; showTrainingAction: boolean;
 }) {
   const [query, setQuery] = useState(''); const [stage, setStage] = useState('all'); const [page, setPage] = useState(1); const pageSize = 8;
+  const [showDetails, setShowDetails] = useState(false);
   const stages = [...new Set(clients.map((client) => client.workflowState ?? 'enrollment'))];
   const filtered = useMemo(() => clients.filter((client) => `${client.name} ${client.email ?? ''} ${client.coachName ?? ''} ${client.workflowState ?? 'enrollment'}`.toLowerCase().includes(query.toLowerCase().trim()) && (stage === 'all' || (client.workflowState ?? 'enrollment') === stage)), [clients, query, stage]);
   const pageCount = Math.max(1, Math.ceil(filtered.length / pageSize)); const visible = filtered.slice((page - 1) * pageSize, page * pageSize);
@@ -44,13 +45,15 @@ export function ClientList({ tenantId, clients, organizations, showTrainingActio
           {stages.map(value => <option key={value} value={value}>{value[0]?.toUpperCase()}{value.slice(1)}</option>)}
         </select>
       </label>
+      <button className="secondary-button roster-detail-toggle" type="button" aria-pressed={showDetails}
+        onClick={() => setShowDetails(current => !current)}>{showDetails ? 'Hide details' : 'Show details'}</button>
     </div>
     <span className="sr-only" role="status">{filtered.length} clients</span>
     {visible.length ? groups.map(group => {
       const billing = group.clients.some(client => client.photoConsent !== undefined);
       const trainingActions = showTrainingAction && billing;
       return <section className="roster" key={group.id} aria-labelledby={'group-' + group.id}
-        data-billing={billing} data-training={trainingActions}>
+        data-billing={billing} data-details={showDetails} data-training={trainingActions}>
         <div className="roster-grid roster-columns">
           <h2 id={'group-' + group.id}>{group.label}</h2>
           <span>Coach</span>

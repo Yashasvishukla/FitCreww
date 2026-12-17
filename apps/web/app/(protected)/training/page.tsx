@@ -2,14 +2,14 @@ import { auth } from '@/auth';
 import { listTrainingDashboardForUser, prisma } from '@fitcrew/db';
 import { NetworkNav } from '../network-nav';
 import { TrainingWorkspace } from './training-workspace';
-import { hasRole, requireFeature, requireTenantContext } from '@/lib/authorization';
+import { requireFeature, requireTenantContext } from '@/lib/authorization';
 import { AccessFallback } from '../access-fallback';
 
 export default async function TrainingPage({ searchParams }: { searchParams: { tenantId?: string; clientId?: string; log?: string } }) {
   const session = await auth();
   if (!session?.user?.id) return null;
   const tenantId = requireTenantContext(searchParams.tenantId);
-  const principal = await requireFeature(session.user.id, tenantId, ['OwnerAdmin', 'Coach']);
+  await requireFeature(session.user.id, tenantId, ['OwnerAdmin', 'Coach']);
   let dashboard: Awaited<ReturnType<typeof listTrainingDashboardForUser>> | null = null;
   let loadError = false;
   try {
@@ -44,8 +44,6 @@ export default async function TrainingPage({ searchParams }: { searchParams: { t
         key={JSON.stringify([tenantId, searchParams.clientId, openLogger])}
         initialClientId={searchParams.clientId}
         openLogger={openLogger}
-        canEdit={hasRole(principal, 'OwnerAdmin') || hasRole(principal, 'Coach')}
-        showWorkoutHistory={hasRole(principal, 'OwnerAdmin')}
         tenantId={tenantId}
         dashboard={dashboard}
       />}

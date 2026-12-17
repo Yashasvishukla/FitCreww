@@ -1,8 +1,10 @@
-import type { Metadata } from 'next';
+import type { Metadata, Viewport } from 'next';
 import '@fitcrew/ui/tokens.css';
 import './globals.css';
 import './workspace.css';
 import './overview.css';
+
+export const viewport: Viewport = { viewportFit: 'cover' };
 
 export const metadata: Metadata = {
   title: 'FitCrew',

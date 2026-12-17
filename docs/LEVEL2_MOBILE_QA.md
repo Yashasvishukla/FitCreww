@@ -1,28 +1,33 @@
-# Level 2 mobile QA checklist
+# FitCrew responsive QA
 
-Run against a production build (`pnpm --filter @fitcrew/web build && pnpm --filter @fitcrew/web start`) at 390px and 640px viewport widths.
+Use a production build with a disposable demo workspace and mock payments. Run `pnpm build`, then `pnpm --filter @fitcrew/web start`. Test at 320, 390, 640, 820, 1060, 1061 and 1440 CSS pixels. Include a short landscape viewport and an iPhone with Safari’s on-screen keyboard.
 
-## Walkthrough matrix
+## Role navigation
 
-| Role | Routes | Expected result |
+| Role | Primary phone tabs | Other destinations |
 | --- | --- | --- |
-| OwnerAdmin | `/dashboard`, `/coaches`, `/organizations`, `/clients`, `/training`, `/money`, `/earnings` | All owner links are visible; forms stack to one column; no horizontal page overflow. |
-| Coach | `/dashboard`, `/clients`, `/training`, `/earnings` | Only assigned clients are visible; finance and coach-management routes redirect. |
-| OrgAdmin | `/dashboard`, `/organizations`, `/clients`, `/training` | Organization members and organization-assigned coaches only; finance and tenant coach management redirect. |
+| OwnerAdmin | Overview, Clients, Training, Nutrition, More | More opens Coaches, Organizations, Payments and Earnings |
+| Coach | Clients, Training, Nutrition, More | More opens Payments and Earnings |
+| OrgAdmin | Organizations, Clients, Account | Only assigned organizations and their members |
+| Client | My progress, Nutrition, Account | Personal workout plan, progress and meal log |
 
-## Responsive acceptance criteria
+- Open Account and Workspaces from the avatar. Verify tenant context survives section changes.
+- Check the active tab on a client record and on each destination under More. Dismiss More with Escape, the close button and a backdrop tap. Focus should return to the trigger.
+- Resize with More open. Above 1060px the dialog should close and desktop links should fit without overlapping the avatar.
+- Check that a coach sees only assigned clients and an organization administrator cannot view private measurement or payment details.
 
-- Primary navigation remains keyboard accessible and horizontally scrollable without moving the page.
-- Inputs and action buttons meet the 44px touch target minimum.
-- Two-column grids collapse at 900px; forms collapse at 640px.
-- Text wraps within cards and rows; no horizontal scrollbar exists on `body`.
-- Focus indicators remain visible and reduced-motion preferences are respected.
+## Workflow checks
 
-Browser automation is intentionally not checked in until a supported browser runner is available in CI; the matrix above is the release smoke test.
+1. On Overview, switch the chart between 7, 14 and 30 days. Use Add client and Log session at phone and desktop widths, and open Record payment from More. Follow an evaluation due to its open capture form. Follow a payout to the coach and reporting month selected in Earnings. Test a direct link to `#earnings`.
+2. Search Clients, change stage, show and hide details, then open a client. Check the baseline and check-in shortcuts after manually collapsing their forms. Leave an optional measurement blank and confirm it stays absent. Verify photo consent controls.
+3. Start a session from the client roster. Check that the exercise picker opens for the selected client. Save a draft and reopen the shortcut to verify the draft is restored. Enter and complete a set, check the rest timer, then open workout history and monthly progress.
+4. Log a meal with and without exact macros from My progress and confirm both entries in the nutrition journal. Check that meal type carries over to the next entry. Switch days and use the calendar to verify the selected date and totals.
+5. Open coach terms and organization assignment. Check that controls stay with the correct row after a search.
+6. Compare an empty, blocked and collectible month in Payments. Confirm a mock checkout, inspect the receipt, filter records and open payment details.
+7. In Earnings, prepare a payout and follow Review transfer. Check the selected coach and period, payslips and additional payment rows.
 
-## Role shortcuts
+## Layout and accessibility
 
-- From Overview, open Add client and Log session on phone and desktop widths. Open an evaluation follow-up and check that the correct form appears above the client summary. A payout follow-up should open Earnings with the coach and reporting month selected.
-- From the organization dashboard, open a member record and check that the organization’s normal member controls are available.
-- From the roster, start a session for a named client. Check that the exercise picker opens for a new workout and a saved draft opens directly in the logger.
-- From My progress, save two items for the same meal. Check that the meal type carries over and both entries appear in the nutrition journal. Change dates in the journal and check that entries follow the selected date.
+- Verify that the document fits the viewport and that the bottom tabs, status area and keyboard leave important actions reachable.
+- Check 44px touch targets, visible keyboard focus, reduced motion and readable text at increased browser zoom.
+- Check that secondary sections can be opened with the keyboard and that forms preserve entered values when collapsed and reopened.

@@ -66,10 +66,22 @@ export function NutritionPanel({ tenantId, clientId, initial, loadError = false 
     let active = true;
     setHistoryPending(true);
     fetch(`/api/clients/nutrition?tenantId=${tenantId}&clientId=${clientId}&from=${dates[dates.length - 1]}&to=${dates[0]}`)
-      .then(async (response) => response.ok ? await response.json() as NutritionCalendarDay[] : [])
-      .then((days) => { if (active) { setHistory(days); setHistoryPending(false); } })
-      .catch(() => { if (active) { setHistory([]); setHistoryPending(false); } });
-    return () => { active = false; };
+      .then(async (response) => (response.ok ? ((await response.json()) as NutritionCalendarDay[]) : []))
+      .then((days) => {
+        if (active) {
+          setHistory(days);
+          setHistoryPending(false);
+        }
+      })
+      .catch(() => {
+        if (active) {
+          setHistory([]);
+          setHistoryPending(false);
+        }
+      });
+    return () => {
+      active = false;
+    };
   }, [clientId, dates, tenantId]);
 
   useEffect(() => {
@@ -77,10 +89,22 @@ export function NutritionPanel({ tenantId, clientId, initial, loadError = false 
     let active = true;
     setCalendarPending(true);
     fetch(`/api/clients/nutrition?tenantId=${tenantId}&clientId=${clientId}&month=${calendarMonth}`)
-      .then(async (response) => response.ok ? await response.json() as NutritionCalendarDay[] : [])
-      .then((days) => { if (active) { setCalendarDays(days); setCalendarPending(false); } })
-      .catch(() => { if (active) { setCalendarDays([]); setCalendarPending(false); } });
-    return () => { active = false; };
+      .then(async (response) => (response.ok ? ((await response.json()) as NutritionCalendarDay[]) : []))
+      .then((days) => {
+        if (active) {
+          setCalendarDays(days);
+          setCalendarPending(false);
+        }
+      })
+      .catch(() => {
+        if (active) {
+          setCalendarDays([]);
+          setCalendarPending(false);
+        }
+      });
+    return () => {
+      active = false;
+    };
   }, [calendarMonth, clientId, historyView, tenantId]);
 
   useEffect(() => {
@@ -96,34 +120,309 @@ export function NutritionPanel({ tenantId, clientId, initial, loadError = false 
   }
 
   const isToday = summary.date === todayString();
-  return <div className="nutrition-panel">
-    {loadError ? <p className="nutrition-load-note" role="status">The journal opened, but existing entries could not be loaded yet. You can still start a new daily log.</p> : null}
-    <section className="nutrition-day-card">
-      <div className="nutrition-day-toolbar"><button className="date-step" type="button" aria-label="Previous day" disabled={pending} onClick={() => loadDay(shiftDate(summary.date, -1))}>‹</button><div><p className="eyebrow">{isToday ? 'Today’s intake' : 'Daily intake'}</p><h3>{formatDate(summary.date)}</h3></div>{!isToday ? <button className="nutrition-today-button" type="button" onClick={() => loadDay(todayString())}>Today</button> : null}<label className="nutrition-date-picker"><span className="sr-only">Choose date</span><input aria-label="Choose date" type="date" value={summary.date} max={todayString()} disabled={pending} onChange={(event) => loadDay(event.target.value)} /></label><button className="date-step" type="button" aria-label="Next day" disabled={isToday || pending} onClick={() => loadDay(shiftDate(summary.date, 1))}>›</button></div>
-      {dayError && <p className="form-error" role="status">{dayError}</p>}
-      <div className="nutrition-summary"><div className="nutrition-calorie-total"><span>Total calories</span><strong>{summary.totals.calories}</strong><small>kcal logged</small></div><div><span>Protein</span><strong>{summary.totals.proteinGrams}g</strong></div><div><span>Carbs</span><strong>{summary.totals.carbGrams}g</strong></div><div><span>Fat</span><strong>{summary.totals.fatGrams}g</strong></div></div>
-    </section>
-    <section className="nutrition-section"><div className="nutrition-section-heading"><div><h3>Log a meal{!isToday ? ' · ' + formatDate(summary.date) : ''}</h3></div><span className="nutrition-item-count">{summary.entries.length} {summary.entries.length === 1 ? 'item' : 'items'} logged</span></div>
-      <MealForm tenantId={tenantId} clientId={clientId} date={summary.date}
-        busy={pending} onSavingChange={setPending} onSaved={refreshDay} />
-    </section>
-    <section className="nutrition-section"><div className="nutrition-section-heading"><div><h3>{isToday ? 'Today’s log' : `${formatDate(summary.date)} log`}</h3></div></div><div className="nutrition-meals">{meals.map((meal) => <div key={meal}><span>{meal}</span><strong>{summary.byMeal[meal]?.calories ?? 0}</strong><small>{summary.byMeal[meal]?.count ?? 0} {summary.byMeal[meal]?.count === 1 ? 'item' : 'items'}</small></div>)}</div><div className="data-list nutrition-log">{summary.entries.length ? summary.entries.map((entry) => <article className="data-row nutrition-entry" key={entry.id}><div><h3>{entry.foodName}</h3><p className="muted">{entry.mealType} · {entry.servingGrams}g · P {entry.proteinGrams}g / C {entry.carbGrams}g / F {entry.fatGrams}g</p></div><strong>{entry.calories}<small> kcal</small></strong></article>) : <p className="nutrition-empty">No meals logged for this day.</p>}</div></section>
-    <section className="nutrition-section nutrition-history"><div className="nutrition-section-heading"><div><h3>Calorie history</h3></div><div className="nutrition-history-actions">{!isToday ? <button className="nutrition-today-button" type="button" onClick={() => loadDay(todayString())}>Today</button> : null}<div className="nutrition-view-toggle" role="group" aria-label="History view"><button className={historyView === 'week' ? 'is-active' : ''} type="button" onClick={() => setHistoryView('week')}>7 days</button><button className={historyView === 'calendar' ? 'is-active' : ''} type="button" onClick={() => setHistoryView('calendar')}>Calendar</button></div></div></div>{historyView === 'week' ? <><p className="nutrition-history-hint">{historyPending ? 'Updating…' : 'Tap a day to review'}</p><div className="nutrition-history-list">{dates.map((date) => { const day = history.find((item) => item.date === date) ?? { date, calories: 0, count: 0 }; return <button className={`nutrition-history-day${day.date === summary.date ? ' is-selected' : ''}`} key={day.date} type="button" onClick={() => loadDay(day.date)}><span>{day.date === todayString() ? 'Today' : shortDate(day.date)}</span><strong>{day.calories}</strong><small>kcal · {day.count} {day.count === 1 ? 'item' : 'items'}</small></button>; })}</div></> : <NutritionCalendar month={calendarMonth} days={calendarDays} selectedDate={summary.date} pending={calendarPending} onMonthChange={setCalendarMonth} onSelect={loadDay} />}</section>
-  </div>;
+  return (
+    <div className="nutrition-panel">
+      {loadError ? (
+        <p className="nutrition-load-note" role="status">
+          The journal opened, but existing entries could not be loaded yet. You can still start a new daily log.
+        </p>
+      ) : null}
+      <section className="nutrition-day-card">
+        <div className="nutrition-day-toolbar">
+          <button
+            className="date-step"
+            type="button"
+            aria-label="Previous day"
+            disabled={pending}
+            onClick={() => loadDay(shiftDate(summary.date, -1))}
+          >
+            ‹
+          </button>
+          <label className="nutrition-date-picker">
+            <input
+              aria-label="Choose date"
+              type="date"
+              value={summary.date}
+              max={todayString()}
+              disabled={pending}
+              onChange={(event) => loadDay(event.target.value)}
+            />
+          </label>
+          <button
+            className="date-step"
+            type="button"
+            aria-label="Next day"
+            disabled={isToday || pending}
+            onClick={() => loadDay(shiftDate(summary.date, 1))}
+          >
+            ›
+          </button>
+          {!isToday && (
+            <button className="nutrition-today-button" type="button" onClick={() => loadDay(todayString())}>
+              Today
+            </button>
+          )}
+        </div>
+        {dayError && <p className="form-error" role="status">{dayError}</p>}
+        <div className="nutrition-summary">
+          <div className="nutrition-calorie-total">
+            <span>{isToday ? 'Today' : shortDate(summary.date)}</span>
+            <strong>{summary.totals.calories}</strong>
+            <small>kcal logged</small>
+          </div>
+          <div>
+            <span>Protein</span>
+            <strong>{summary.totals.proteinGrams}g</strong>
+          </div>
+          <div>
+            <span>Carbs</span>
+            <strong>{summary.totals.carbGrams}g</strong>
+          </div>
+          <div>
+            <span>Fat</span>
+            <strong>{summary.totals.fatGrams}g</strong>
+          </div>
+        </div>
+      </section>
+      <section className="nutrition-section">
+        <div className="nutrition-section-heading">
+          <div>
+            <h3>Log a meal</h3>
+          </div>
+          <span className="nutrition-item-count">
+            {summary.entries.length} {summary.entries.length === 1 ? 'item' : 'items'} logged
+          </span>
+        </div>
+        <MealForm
+          tenantId={tenantId}
+          clientId={clientId}
+          date={summary.date}
+          busy={pending}
+          onSavingChange={setPending}
+          onSaved={refreshDay}
+        />
+      </section>
+      <section className="nutrition-section">
+        <div className="nutrition-section-heading">
+          <div>
+            <h3>{isToday ? 'Today’s log' : `${formatDate(summary.date)} log`}</h3>
+          </div>
+        </div>
+        <div className="nutrition-meals">
+          {meals.map((meal) => (
+            <div key={meal}>
+              <span>{meal}</span>
+              <strong>{summary.byMeal[meal]?.calories ?? 0}</strong>
+              <small>
+                {summary.byMeal[meal]?.count ?? 0} {summary.byMeal[meal]?.count === 1 ? 'item' : 'items'}
+              </small>
+            </div>
+          ))}
+        </div>
+        <div className="data-list nutrition-log">
+          {summary.entries.length ? (
+            summary.entries.map((entry) => (
+              <article className="data-row nutrition-entry" key={entry.id}>
+                <div>
+                  <h3>{entry.foodName}</h3>
+                  <p className="muted">
+                    {entry.mealType} · {entry.servingGrams}g · P {entry.proteinGrams}g / C {entry.carbGrams}g / F{' '}
+                    {entry.fatGrams}g
+                  </p>
+                </div>
+                <strong>
+                  {entry.calories}
+                  <small> kcal</small>
+                </strong>
+              </article>
+            ))
+          ) : (
+            <p className="nutrition-empty">No meals logged for this day.</p>
+          )}
+        </div>
+      </section>
+      <section className="nutrition-section nutrition-history">
+        <div className="nutrition-section-heading">
+          <div>
+            <h3>Calorie history</h3>
+          </div>
+          <div className="nutrition-history-actions">
+            {!isToday ? (
+              <button className="nutrition-today-button" type="button" onClick={() => loadDay(todayString())}>
+                Today
+              </button>
+            ) : null}
+            <div className="nutrition-view-toggle" role="group" aria-label="History view">
+              <button
+                className={historyView === 'week' ? 'is-active' : ''}
+                type="button"
+                aria-pressed={historyView === 'week'}
+                onClick={() => setHistoryView('week')}
+              >
+                7 days
+              </button>
+              <button
+                className={historyView === 'calendar' ? 'is-active' : ''}
+                type="button"
+                aria-pressed={historyView === 'calendar'}
+                onClick={() => setHistoryView('calendar')}
+              >
+                Calendar
+              </button>
+            </div>
+          </div>
+        </div>
+        {historyView === 'week' ? (
+          <>
+            <p className="nutrition-history-hint">{historyPending ? 'Updating…' : 'Tap a day to review'}</p>
+            <div className="nutrition-history-list">
+              {dates.map((date) => {
+                const day = history.find((item) => item.date === date) ?? { date, calories: 0, count: 0 };
+                return (
+                  <button
+                    className={`nutrition-history-day${day.date === summary.date ? ' is-selected' : ''}`}
+                    key={day.date}
+                    type="button"
+                    onClick={() => loadDay(day.date)}
+                  >
+                    <span>{day.date === todayString() ? 'Today' : shortDate(day.date)}</span>
+                    <strong>{day.calories}</strong>
+                    <small>
+                      kcal · {day.count} {day.count === 1 ? 'item' : 'items'}
+                    </small>
+                  </button>
+                );
+              })}
+            </div>
+          </>
+        ) : (
+          <NutritionCalendar
+            month={calendarMonth}
+            days={calendarDays}
+            selectedDate={summary.date}
+            pending={calendarPending}
+            onMonthChange={setCalendarMonth}
+            onSelect={loadDay}
+          />
+        )}
+      </section>
+    </div>
+  );
 }
 
-function todayString() { return new Date().toISOString().slice(0, 10); }
-function shiftDate(date: string, amount: number) { const next = new Date(`${date}T12:00:00`); next.setDate(next.getDate() + amount); return next.toISOString().slice(0, 10); }
-function recentDates(end: string) { return Array.from({ length: 7 }, (_, index) => shiftDate(end, -index)); }
-function formatDate(date: string) { return new Intl.DateTimeFormat('en-IN', { weekday: 'long', day: 'numeric', month: 'long' }).format(new Date(`${date}T12:00:00`)); }
-function shortDate(date: string) { return new Intl.DateTimeFormat('en-IN', { weekday: 'short', day: 'numeric', month: 'short' }).format(new Date(`${date}T12:00:00`)); }
+function todayString() {
+  return new Date().toISOString().slice(0, 10);
+}
+function shiftDate(date: string, amount: number) {
+  const next = new Date(`${date}T12:00:00`);
+  next.setDate(next.getDate() + amount);
+  return next.toISOString().slice(0, 10);
+}
+function recentDates(end: string) {
+  return Array.from({ length: 7 }, (_, index) => shiftDate(end, -index));
+}
+function formatDate(date: string) {
+  return new Intl.DateTimeFormat('en-IN', { weekday: 'long', day: 'numeric', month: 'long' }).format(
+    new Date(`${date}T12:00:00`),
+  );
+}
+function shortDate(date: string) {
+  return new Intl.DateTimeFormat('en-IN', { weekday: 'short', day: 'numeric', month: 'short' }).format(
+    new Date(`${date}T12:00:00`),
+  );
+}
 
-function NutritionCalendar({ month, days, selectedDate, pending, onMonthChange, onSelect }: { month: string; days: NutritionCalendarDay[]; selectedDate: string; pending: boolean; onMonthChange: (month: string) => void; onSelect: (date: string) => void }) {
+function NutritionCalendar({
+  month,
+  days,
+  selectedDate,
+  pending,
+  onMonthChange,
+  onSelect,
+}: {
+  month: string;
+  days: NutritionCalendarDay[];
+  selectedDate: string;
+  pending: boolean;
+  onMonthChange: (month: string) => void;
+  onSelect: (date: string) => void;
+}) {
   const first = new Date(`${month}-01T12:00:00`);
   const firstOffset = (first.getDay() + 6) % 7;
   const monthDays = new Date(first.getFullYear(), first.getMonth() + 1, 0).getDate();
   const byDate = new Map(days.map((day) => [day.date, day]));
-  return <div className="nutrition-calendar"><div className="nutrition-calendar-toolbar"><button className="date-step" type="button" aria-label="Previous month" onClick={() => onMonthChange(shiftMonth(month, -1))}>‹</button><strong>{new Intl.DateTimeFormat('en-IN', { month: 'long', year: 'numeric' }).format(first)}</strong><button className="nutrition-today-button" type="button" onClick={() => onMonthChange(todayString().slice(0, 7))}>This month</button><button className="date-step" type="button" aria-label="Next month" disabled={month >= todayString().slice(0, 7)} onClick={() => onMonthChange(shiftMonth(month, 1))}>›</button></div><div className="nutrition-calendar-weekdays">{['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map((day) => <span key={day}>{day}</span>)}</div><div className="nutrition-calendar-grid">{Array.from({ length: firstOffset }, (_, index) => <span className="nutrition-calendar-blank" key={`blank-${index}`} />)}{Array.from({ length: monthDays }, (_, index) => { const day = index + 1; const date = `${month}-${String(day).padStart(2, '0')}`; const record = byDate.get(date); const isToday = date === todayString(); return <button className={`nutrition-calendar-day${date === selectedDate ? ' is-selected' : ''}${isToday ? ' is-today' : ''}`} key={date} type="button" onClick={() => onSelect(date)}><span>{day}</span>{record ? <strong>{record.calories}<small> kcal</small></strong> : <small>—</small>}</button>; })}</div>{pending ? <p className="nutrition-history-hint">Updating calendar…</p> : <p className="nutrition-history-hint">Tap a day to review its food log.</p>}</div>;
+  return (
+    <div className="nutrition-calendar">
+      <div className="nutrition-calendar-toolbar">
+        <button
+          className="date-step"
+          type="button"
+          aria-label="Previous month"
+          onClick={() => onMonthChange(shiftMonth(month, -1))}
+        >
+          ‹
+        </button>
+        <strong>{new Intl.DateTimeFormat('en-IN', { month: 'long', year: 'numeric' }).format(first)}</strong>
+        <button className="nutrition-today-button" type="button" onClick={() => onMonthChange(todayString().slice(0, 7))}>
+          This month
+        </button>
+        <button
+          className="date-step"
+          type="button"
+          aria-label="Next month"
+          disabled={month >= todayString().slice(0, 7)}
+          onClick={() => onMonthChange(shiftMonth(month, 1))}
+        >
+          ›
+        </button>
+      </div>
+      <div className="nutrition-calendar-weekdays">
+        {['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map((day) => (
+          <span key={day}>{day}</span>
+        ))}
+      </div>
+      <div className="nutrition-calendar-grid">
+        {Array.from({ length: firstOffset }, (_, index) => (
+          <span className="nutrition-calendar-blank" key={`blank-${index}`} />
+        ))}
+        {Array.from({ length: monthDays }, (_, index) => {
+          const day = index + 1;
+          const date = `${month}-${String(day).padStart(2, '0')}`;
+          const record = byDate.get(date);
+          const isToday = date === todayString();
+          return (
+            <button
+              className={`nutrition-calendar-day${date === selectedDate ? ' is-selected' : ''}${isToday ? ' is-today' : ''}`}
+              key={date}
+              type="button"
+              disabled={date > todayString()}
+              aria-pressed={date === selectedDate}
+              onClick={() => onSelect(date)}
+            >
+              <span>{day}</span>
+              {record ? (
+                <strong>
+                  {record.calories}
+                  <small> kcal</small>
+                </strong>
+              ) : (
+                <small>—</small>
+              )}
+            </button>
+          );
+        })}
+      </div>
+      {pending ? (
+        <p className="nutrition-history-hint">Updating calendar…</p>
+      ) : (
+        <p className="nutrition-history-hint">Tap a day to review its food log.</p>
+      )}
+    </div>
+  );
 }
 
-function shiftMonth(month: string, amount: number) { const date = new Date(`${month}-01T12:00:00`); date.setMonth(date.getMonth() + amount); return date.toISOString().slice(0, 7); }
+function shiftMonth(month: string, amount: number) {
+  const date = new Date(`${month}-01T12:00:00`);
+  date.setMonth(date.getMonth() + amount);
+  return date.toISOString().slice(0, 7);
+}

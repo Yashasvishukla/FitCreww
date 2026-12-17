@@ -49,12 +49,14 @@ export function ProfileForms({ tenantId, profile }: { tenantId: string; profile:
 
         <button className="primary-button" disabled={pending}>Save profile</button>
       </form>
-      <div className="section-heading profile-security-heading"><div><h2>Change password</h2></div></div>
+      <details className="workspace-fold profile-security-heading">
+        <summary>Change password</summary>
       <form className="auth-form" onSubmit={(e) => { e.preventDefault(); const d = new FormData(e.currentTarget); void submit('/api/profile', 'POST', { currentPassword: d.get('currentPassword'), newPassword: d.get('newPassword') }); }}>
         <label><span>Current password</span><input name="currentPassword" type="password" required autoComplete="current-password" /></label>
         <label><span>New password (12 or more characters)</span><input name="newPassword" type="password" required minLength={12} autoComplete="new-password" /></label>
         <button className="secondary-button" disabled={pending}>Change password</button>
       </form>
+      </details>
       {status ? <p className="form-status" role="status">{status}</p> : null}
     </section>
 
@@ -67,7 +69,7 @@ export function ProfileForms({ tenantId, profile }: { tenantId: string; profile:
       {profile.coach && profile.coach.assignedOrganizationCount > 0 ? <div className="organization-directory">
         <div className="directory-heading"><div><p className="eyebrow">Access directory</p><h3>Organizations</h3></div><span className="count-label">{filteredOrganizations.length} {filteredOrganizations.length === 1 ? 'result' : 'results'}</span></div>
         {profile.organizations.length > 0 ? <label className="directory-search"><span className="sr-only">Search organizations</span><input value={organizationQuery} onChange={(e) => { setOrganizationQuery(e.target.value); setOrganizationPage(1); }} placeholder="Search organizations" type="search" /></label> : null}
-        {visibleOrganizations.length > 0 ? <div className="profile-organization-list" aria-live="polite">{visibleOrganizations.map((org) => <div className="profile-organization-card" key={org.id}><div className="profile-organization-mark" aria-hidden="true">{initials(org.name)}</div><div className="profile-organization-card-copy"><strong title={org.name}>{org.name}</strong><span>{org.status} · ID ending {org.id.slice(-6)}</span></div><span className={`profile-organization-status profile-organization-status-${org.status.toLowerCase()}`}>{org.status}</span></div>)}</div> : <div className="directory-empty"><strong>No organizations found</strong><span>{organizationQuery ? 'Try a different search.' : 'No organization access is available in this workspace.'}</span></div>}
+        {visibleOrganizations.length > 0 ? <div className="profile-organization-list" aria-live="polite">{visibleOrganizations.map((org) => <div className="profile-organization-card" key={org.id}><div className="profile-organization-mark" aria-hidden="true">{initials(org.name)}</div><div className="profile-organization-card-copy"><strong title={org.name}>{org.name}</strong></div><span className={`profile-organization-status profile-organization-status-${org.status.toLowerCase()}`}>{org.status}</span></div>)}</div> : <div className="directory-empty"><strong>No organizations found</strong><span>{organizationQuery ? 'Try a different search.' : 'No organization access is available in this workspace.'}</span></div>}
         {pageCount > 1 ? <nav className="directory-pagination" aria-label="Organization pages"><span>Page {currentPage} of {pageCount}</span><div><button type="button" className="pagination-button" disabled={currentPage === 1} onClick={() => setOrganizationPage((page) => Math.max(1, page - 1))}>Previous</button><button type="button" className="pagination-button" disabled={currentPage === pageCount} onClick={() => setOrganizationPage((page) => Math.min(pageCount, page + 1))}>Next</button></div></nav> : null}
       </div> : null}
 

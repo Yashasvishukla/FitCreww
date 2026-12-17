@@ -21,10 +21,10 @@ export default async function MoneyPage({ searchParams }: { searchParams: { tena
     return (
       <main className="dashboard-page money-page">
         <NetworkNav tenantId={tenantId} />
-        <MoneyWorkspace tenantId={tenantId} initial={data} checkoutMode={checkoutMode} />
+        <MoneyWorkspace key={tenantId + data.reportingPeriod.key} tenantId={tenantId} initial={data} checkoutMode={checkoutMode} />
       </main>
     );
   } catch {
-    return <main className="dashboard-page money-page"><NetworkNav tenantId={tenantId} /><AccessFallback tenantId={tenantId} eyebrow="Money" title="Money workspace is not available" message="You are signed in, but payments and reconciliation are not available to this account in the selected workspace. Ask an administrator to verify your role." primaryHref="/dashboard" primaryLabel="Go to workspace" /></main>;
+    return <main className="dashboard-page money-page"><NetworkNav tenantId={tenantId} /><AccessFallback tenantId={tenantId} title="Payments are not available" message="You are signed in, but payments and reconciliation are not available to this account in the selected workspace. Ask an administrator to verify your role." primaryHref="/dashboard" primaryLabel="Go to workspace" /></main>;
   }
 }

@@ -45,8 +45,14 @@ export function OrganizationList({ tenantId, organizations }: { tenantId: string
       return <article className="organization-card" key={organization.organizationId}>
         <div className="organization-identity"><span className="organization-avatar" aria-hidden="true">{initials(organization.name)}</span><div><h3>{organization.name}</h3><p><span className={`directory-status organization-status-${organization.status}`}>{organization.status}</span></p></div></div>
         <div className="organization-agreement"><span>Agreement</span><strong>{amount(organization.agreementTerms)}</strong></div>
-        <div className="organization-coaches"><span>Coach team</span><div className="organization-coach-names">{assigned.length ? assigned.map((coach) => <span key={coach.partyId}>{initials(coach.displayName)}</span>) : <em>Unassigned</em>}</div>{assigned.length ? <small className="organization-coach-labels">{assigned.map((coach) => <span key={coach.partyId}>{coach.displayName}</span>)}</small> : <small>Assign a coach to begin</small>}</div>
-        <OrganizationCoachAssignmentForm tenantId={tenantId} organizationId={organization.organizationId} coaches={available} />
+        <div className="organization-coaches">
+          <span>Coach team</span>
+          <strong>{assigned.map(coach => coach.displayName).join(', ') || 'Unassigned'}</strong>
+        </div>
+        {available.length > 0 && <details className="directory-action">
+          <summary>Assign coach</summary>
+          <OrganizationCoachAssignmentForm tenantId={tenantId} organizationId={organization.organizationId} coaches={available} />
+        </details>}
       </article>;
     })}</div> : <div className="organization-empty-state"><strong>No organizations match that search.</strong><p>Try a different name or clear the filters.</p></div>}
     {filtered.length > pageSize ? <nav className="directory-pagination" aria-label="Organization pages"><span>Page {page} of {pageCount}</span><div><button className="pagination-button" onClick={() => setPage((current) => Math.max(1, current - 1))} disabled={page === 1}>Previous</button><button className="pagination-button" onClick={() => setPage((current) => Math.min(pageCount, current + 1))} disabled={page === pageCount}>Next</button></div></nav> : null}

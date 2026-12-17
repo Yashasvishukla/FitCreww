@@ -1,0 +1,264 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>FitCrew · Interface review</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#f5f6f8;color:#18191d;font:16px/1.48 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
+a{color:#055dc6;text-underline-offset:.2em}
+a:focus-visible,button:focus-visible,summary:focus-visible{outline:3px solid #1677e6;outline-offset:3px}
+header{background:white;border-bottom:1px solid #e4e6eb}
+.top,main{max-width:1520px;margin:auto;padding:0 4vw}
+.top,.title,nav{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.top{min-height:68px;justify-content:space-between}
+.brand{display:flex;align-items:center;gap:8px;font-size:24px;font-weight:700;letter-spacing:-.05em}
+.top small{font-size:14px;color:#575d68}
+main{display:grid;grid-template-columns:194px minmax(0,1fr);gap:3vw;margin-top:34px;margin-bottom:54px}
+nav{flex-direction:column;align-items:stretch;gap:1px}
+nav a{color:#404756;padding:9px 14px;border-radius:10px;text-decoration:none;font-size:15px}
+nav a:hover{background:#ebedf1}
+nav a[aria-current]{color:#055dc6;background:#e1eeff;font-weight:600}
+.title{justify-content:space-between}
+h1{font-size:clamp(26px,3vw,38px);margin:0;line-height:1.15;letter-spacing:-.046em}
+p{max-width:80ch;color:#505762;margin:12px 0 22px}
+#options{display:flex;background:#e7eaf0;border-radius:12px;gap:2px;padding:4px}
+button,select{font:inherit;cursor:pointer;color:inherit}
+button{padding:8px 13px;background:none;border:0;border-radius:9px;font-weight:550;font-size:14px}
+button[aria-pressed=true]{background:white;box-shadow:0 1px 4px #13284720}
+#photo{display:block;width:100%;max-width:100%;border:1px solid #dfe2e9;border-radius:16px;box-shadow:0 6px 26px #2334540c;margin:0 auto;background:white}
+#photo.phone{max-width:390px;border-radius:26px}
+#large{display:block;text-decoration:none;text-align:center;font-size:14px}
+#large span{display:inline-block;margin:16px 0 4px}
+details{border-top:1px solid #dfe2e9;padding:18px 0 0;margin-top:24px}
+summary{font-weight:600;cursor:pointer}
+details p{font-size:15px}
+select{display:none}
+@media(max-width:850px){
+.top{min-height:58px}.brand{font-size:21px}.top small{font-size:12px}
+main{display:block;margin-top:18px}nav{display:none}
+select{display:block;width:100%;background:white;border:1px solid #dfe2e9;border-radius:12px;padding:10px;margin-bottom:20px}
+button{padding:9px 10px;font-size:13px}p{font-size:15px}
+}
+</style>
+<header><div class="top"><div class="brand"><svg aria-hidden="true" width="32" height="30" viewBox="0 0 37 32"><path fill="#076ef4" d="M9 7.5A7 7 0 0 1 15.57 3H36l-2 5.5a3 3 0 0 1-2.82 2H8zM7 13.5h19l-1.8 5a3 3 0 0 1-2.82 2H13L10 29H1.4z"/></svg>FitCrew</div>
+<small>Interface review · Demo data</small></div></header>
+<main>
+<aside><nav aria-label="Screens"></nav><select aria-label="Choose a screen"></select></aside>
+<section>
+<div class="title"><h1>Owner overview</h1><div id="options" role="group" aria-label="Screenshot version"></div></div>
+<p id="caption" aria-live="polite"></p>
+<a id="large" href="overview.png"><img id="photo" alt="Owner overview on desktop" src="overview.png"><span>Open full-size PNG ↗</span></a>
+<details open>
+<summary>Design review</summary>
+<p>The biggest obstacle was reaching an everyday task. On a phone, focusing the enrollment form moved the page more than 4,000 pixels past the start of the client list in the test workspace. The roster now opens at the top, and enrollment waits for a tap. Open <a href="#clients">Find a client</a> and choose Before to see the original landing position.</p>
+<p>On the <a href="#overview">owner overview</a>, the banner and repeated headings pushed urgent work down the page. The new layout puts activity next to follow-ups. The chart uses saved session dates, with seven, fourteen and thirty-day views. Quick add groups the less frequent setup tasks.</p>
+<p>For the sign-in page, I drew on the short headlines and athletic photography of <a href="https://www.apple.com/apple-fitness-plus/">Apple Fitness+</a>. The client overview and workout tracking in <a href="https://truecoach.co/">TrueCoach</a> informed the direct path from a client to their training log. <a href="https://www.trainerize.com/">ABC Trainerize</a> provided a reference for how to organize coaching, nutrition and payments in one product.</p>
+</details>
+<details>
+<summary>Verification and artwork</summary>
+<p>These screenshots show the local production build in Chrome with fictional clients, workouts and payments. Desktop captures use a 1440 × 980 viewport and phone captures use 390 × 844 at double density. Before views show the previous local version. The gallery includes an additional full-page overview.</p>
+<p>Checks covered the four roles, navigation, roster search, enrollment dialog, switching clients, set entry and timer, nutrition, payment filters, date ranges and sign-out. The production build, lint, type checks and 37 unit tests passed. Live payment processing, email delivery and physical devices were outside this review.</p>
+<p>The built-in imagegen tool created the runners for account entry. FitCrew serves the optimized image from <code>apps/web/public/runners.webp</code>. <a href="image-prompt.txt">Read the generation prompt</a>.</p>
+</details>
+</section>
+</main>
+<script>
+const screens = [
+ [
+  "overview",
+  "Owner overview",
+  "The old home page repeated the same numbers in a banner and again below it. Four metrics now lead straight into session trends and follow-ups. Select a time range for the chart, or open a follow-up to see who needs attention.",
+  [
+   "overview",
+   "overview-mobile",
+   "overview-full",
+   "before-overview"
+  ]
+ ],
+ [
+  "sign-in",
+  "Sign in",
+  "The original screen offered little guidance when a password failed. The new form includes a password visibility control, sign-in help and one primary action. A compact photo keeps the form in view on a phone.",
+  [
+   "sign-in",
+   "sign-in-mobile",
+   "before-signin"
+  ]
+ ],
+ [
+  "clients",
+  "Find a client",
+  "An automatically focused form used to scroll past the roster on arrival. The directory now opens at the top. Search by client, email or coach, filter by stage and select a whole row to open it.",
+  [
+   "clients",
+   "clients-mobile",
+   "before-clients"
+  ]
+ ],
+ [
+  "enrollment",
+  "Add a client",
+  "Quick add opens enrollment directly. The payment schedule updates as the package changes. Additional access and consent settings stay collapsed until needed.",
+  [
+   "enrollment"
+  ]
+ ],
+ [
+  "client-profile",
+  "Client record",
+  "See the last check-in and assigned coach first. Training and nutrition open with this client selected.",
+  [
+   "client-profile"
+  ]
+ ],
+ [
+  "training",
+  "Log a workout",
+  "The selected client and set count stay together. Set completion starts the rest timer. Switching clients prompts you before dropping unsaved work.",
+  [
+   "training",
+   "training-mobile"
+  ]
+ ],
+ [
+  "nutrition",
+  "Food journal",
+  "Change the date or client, review the day’s totals and add a meal. The phone layout groups the three macronutrients in one row.",
+  [
+   "nutrition",
+   "nutrition-mobile"
+  ]
+ ],
+ [
+  "exceptions",
+  "Follow-ups",
+  "Each task on the overview links to its matching group. A client record or payout screen is one step away.",
+  [
+   "exceptions"
+  ]
+ ],
+ [
+  "money",
+  "Payments",
+  "The subscription selector shows the client and amount together. The summary below gives the coach, timing and balance. Search records or narrow the list by payment status.",
+  [
+   "money",
+   "money-mobile"
+  ]
+ ],
+ [
+  "earnings",
+  "Coach payouts",
+  "Check confirmed earnings for the selected month, prepare a payout and see the next step alongside the form.",
+  [
+   "earnings"
+  ]
+ ],
+ [
+  "coaches",
+  "Coaches",
+  "Search for a coach or update the rate and commission term in the same row. Inviting a new coach opens a separate dialog.",
+  [
+   "coaches"
+  ]
+ ],
+ [
+  "organizations",
+  "Organizations",
+  "Review agreements and manage coach assignments from one directory. New organizations use a separate dialog.",
+  [
+   "organizations"
+  ]
+ ],
+ [
+  "coach",
+  "Coach home",
+  "Coaches land in Training with a client picker, an exercise search and rest controls.",
+  [
+   "coach",
+   "coach-mobile"
+  ]
+ ],
+ [
+  "client",
+  "Client home",
+  "Clients open their workout plan, review recent sessions and log a meal. Their navigation focuses on progress, nutrition and account settings.",
+  [
+   "client",
+   "client-mobile"
+  ]
+ ],
+ [
+  "admin",
+  "Organization home",
+  "Organization administrators see member activity, assigned coaches and evaluations due. Member records are marked read-only.",
+  [
+   "admin",
+   "admin-mobile"
+  ]
+ ],
+ [
+  "menu",
+  "Phone menu",
+  "Primary destinations sit along the bottom edge. More opens the full list for the current role, with account settings and sign-out.",
+  [
+   "menu-mobile"
+  ]
+ ],
+ [
+  "profile",
+  "Account",
+  "Profile details, password changes and workspace access have separate sections.",
+  [
+   "profile"
+  ]
+ ]
+];
+const nav=document.querySelector('nav'), picker=document.querySelector('select'), options=document.querySelector('#options');
+const phone=file=>file.endsWith('-mobile');
+const label=file=>phone(file)?'Phone':file.startsWith('before-')?'Before':file.endsWith('-full')?'Full page':'Desktop';
+let preference=matchMedia('(max-width: 600px)').matches?'Phone':'Desktop';
+for(const [id,title] of screens){
+  const link=document.createElement('a');
+  link.href='#'+id;
+  link.textContent=title;
+  nav.append(link);
+  picker.add(new Option(title,id));
+}
+picker.onchange=()=>location.hash=picker.value;
+function display(){
+  const [id,title,caption,files]=screens.find(row=>row[0]===location.hash.slice(1))||screens[0];
+  for(const link of nav.children){
+    if(link.hash==='#'+id) link.setAttribute('aria-current','page');
+    else link.removeAttribute('aria-current');
+  }
+  picker.value=id;
+  document.querySelector('h1').textContent=title;
+  document.querySelector('#caption').textContent=caption;
+  const photo=document.querySelector('#photo');
+  function choose(file){
+    photo.classList.toggle('phone',phone(file));
+    photo.alt=title+' · '+label(file);
+    photo.src=file+'.png';
+    document.querySelector('#large').href=photo.src;
+    for(const button of options.children) button.setAttribute('aria-pressed',String(button.textContent===label(file)));
+  }
+  options.replaceChildren();
+  options.style.display=files.length>1?'flex':'none';
+  for(const file of files){
+    const button=document.createElement('button');
+    button.textContent=label(file);
+    button.onclick=()=>{
+      if(['Phone','Desktop'].includes(label(file)))preference=label(file);
+      choose(file);
+    };
+    options.append(button);
+  }
+  choose(files.find(file=>label(file)===preference)||files[0]);
+  window.scrollTo(0,0);
+}
+window.onhashchange=display;
+display();
+</script>
+</html>
