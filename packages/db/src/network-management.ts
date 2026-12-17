@@ -1,6 +1,6 @@
 import { DateRange, LifespanMonths, Money, Percentage } from '@fitcrew/domain';
 import { Prisma, PrismaClient } from '@prisma/client';
-import { effectiveAssignments, type EmailAdapter } from '@fitcrew/application';
+import { effectiveAssignments, effectiveDateFilter, type EmailAdapter } from '@fitcrew/application';
 import { createInviteForPrincipal, type InviteResult } from './invites.js';
 import { accessGateForPrincipal, resolvePrincipal } from './access-gate.js';
 import { prisma } from './prisma.js';
@@ -48,8 +48,8 @@ export async function listAssignableCoachesForUser(prismaClient: PrismaClient, t
       : organizationId
         ? [{ scopeType: 'tenant' as const }, { scopeType: 'organization' as const, scopeId: organizationId }]
         : [{ scopeType: 'tenant' as const }];
-    const rows = await tx.party.findMany({ where: { tenantId, kind: 'person', status: 'active', roleAssignments: { some: { role: 'Coach', validTo: null, OR: coachScopes } } }, include: { user: { select: { email: true } } }, orderBy: { displayName: 'asc' } });
-    return rows.map((row) => ({ partyId: row.id, displayName: row.displayName, email: row.user?.email ?? null }));
+    const rows = await tx.party.findMany({ where: { tenantId, kind: 'person', status: 'active', roleAssignments: { some: { role: 'Coach', ...effectiveDateFilter(), AND: [{ OR: coachScopes }] } } }, include: { user: { select: { email: true } } }, orderBy: { displayName: 'asc' } });
+    return rows.map((row) => ({ partyId: row.id, displayName: row.displayName, email: owner ? row.user?.email ?? null : null }));
   });
 }
 
@@ -60,7 +60,7 @@ export async function assignCoachToOrganizationForUser(prismaClient: PrismaClien
     if (!principal || !effectiveAssignments(principal).some((assignment) => assignment.role === 'OwnerAdmin' && assignment.scopeType === 'tenant')) throw new NetworkManagementError('Forbidden.');
     const [organization, coach] = await Promise.all([
       tx.organization.findFirst({ where: { id: input.organizationId, tenantId, status: 'active' } }),
-      tx.party.findFirst({ where: { id: input.coachPartyId, tenantId, kind: 'person', status: 'active', roleAssignments: { some: { role: 'Coach', scopeType: 'tenant', validTo: null } } } }),
+      tx.party.findFirst({ where: { id: input.coachPartyId, tenantId, kind: 'person', status: 'active', roleAssignments: { some: { role: 'Coach', scopeType: 'tenant', ...effectiveDateFilter() } } } }),
     ]);
     if (!organization || !coach) throw new NetworkManagementError('Organization or tenant coach was not found.');
     const existing = await tx.roleAssignment.findFirst({ where: { tenantId, partyId: coach.id, role: 'Coach', scopeType: 'organization', scopeId: organization.id, validTo: null } });
@@ -99,7 +99,7 @@ export async function listCoachRosterForUser(prismaClient: PrismaClient, tenantI
 async function ensureCoachEngagements(tx: TransactionClient, tenantId: string, ownerPartyId: string): Promise<void> {
   const [config, coachAssignments] = await Promise.all([
     tx.tenantConfig.findUnique({ where: { tenantId }, select: { defaultCommissionRate: true, defaultCommissionLifespanMonths: true } }),
-    tx.roleAssignment.findMany({ where: { tenantId, role: 'Coach', scopeType: 'tenant', validTo: null }, select: { partyId: true } }),
+    tx.roleAssignment.findMany({ where: { tenantId, role: 'Coach', scopeType: 'tenant', ...effectiveDateFilter() }, select: { partyId: true } }),
   ]);
   if (!config) throw new NetworkManagementError('Tenant configuration is missing.');
   const existing = await tx.engagement.findMany({ where: { tenantId, validTo: null, downstreamPartyId: { in: coachAssignments.map((assignment) => assignment.partyId) } }, select: { downstreamPartyId: true } });
@@ -123,10 +123,10 @@ export async function listOrganizationsForUser(prismaClient: PrismaClient, tenan
         ? [{ scopeType: 'tenant' as const }, { scopeType: 'organization' as const, scopeId: row.id }]
         : [{ scopeType: 'organization' as const, scopeId: row.id }];
       const [coaches, assigned] = await Promise.all([
-        tx.party.findMany({ where: { tenantId, kind: 'person', status: 'active', roleAssignments: { some: { role: 'Coach', validTo: null, OR: coachScopes } } }, select: { id: true, displayName: true } }),
-        tx.roleAssignment.findMany({ where: { tenantId, role: 'Coach', scopeType: 'organization', scopeId: row.id, validTo: null }, select: { partyId: true } }),
+        tx.party.findMany({ where: { tenantId, kind: 'person', status: 'active', roleAssignments: { some: { role: 'Coach', ...effectiveDateFilter(), AND: [{ OR: coachScopes }] } } }, select: { id: true, displayName: true } }),
+        tx.roleAssignment.findMany({ where: { tenantId, role: 'Coach', scopeType: 'organization', scopeId: row.id, ...effectiveDateFilter(), party: { status: 'active' } }, select: { partyId: true } }),
       ]);
-      return { organizationId: row.id, name: row.party.displayName, status: row.status, agreementTerms: row.agreementTerms, coaches: coaches.map((coach) => ({ partyId: coach.id, displayName: coach.displayName })), assignedCoachPartyIds: assigned.map((assignment) => assignment.partyId) };
+      return { organizationId: row.id, name: row.party.displayName, status: row.status, ...(owner && { agreementTerms: row.agreementTerms }), coaches: coaches.map((coach) => ({ partyId: coach.id, displayName: coach.displayName })), assignedCoachPartyIds: assigned.map((assignment) => assignment.partyId) };
     }));
   });
 }

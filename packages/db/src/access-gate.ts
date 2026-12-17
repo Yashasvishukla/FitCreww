@@ -1,5 +1,6 @@
 import {
   createAccessGate,
+  effectiveDateFilter,
   type AccessGate,
   type Principal,
   type PrincipalAssignment,
@@ -16,16 +17,29 @@ export async function resolvePrincipal(
   userId: string,
 ): Promise<Principal | null> {
   const party = await tx.party.findFirst({
-    where: { tenantId, userId },
-    include: { roleAssignments: true },
+    where: {
+      tenantId, userId, status: 'active',
+      tenant: { status: { in: ['active', 'trial'] }, userMemberships: { some: { userId } } },
+    },
+    select: { id: true, roleAssignments: { where: { tenantId, ...effectiveDateFilter() } } },
   });
 
-  if (!party) return null;
+  if (!party?.roleAssignments.length) return null;
+  const ids = party.roleAssignments.flatMap((a) => a.scopeType === 'organization' && a.scopeId ? [a.scopeId] : []);
+  const organizations = ids.length ? await tx.organization.findMany({
+    where: { tenantId, id: { in: ids }, status: 'active' }, select: { id: true },
+  }) : [];
+  const grants = party.roleAssignments.filter((a) => {
+    if (a.scopeType === 'organization') return (a.role === 'Coach' || a.role === 'OrgAdmin') && organizations.some((o) => o.id === a.scopeId);
+    if (a.scopeType === 'self') return a.role === 'Client';
+    return a.scopeType === 'tenant' && (a.role === 'OwnerAdmin' || a.role === 'Coach');
+  });
+  if (!grants.length) return null;
 
   return {
     tenantId,
     partyId: party.id,
-    assignments: party.roleAssignments.map((assignment): PrincipalAssignment => ({
+    assignments: grants.map((assignment): PrincipalAssignment => ({
       role: assignment.role,
       scopeType: assignment.scopeType === 'organization' ? 'organization' : assignment.scopeType === 'self' ? 'self' : 'tenant',
       scopeId: assignment.scopeId,
@@ -33,6 +47,12 @@ export async function resolvePrincipal(
       validTo: assignment.validTo?.toISOString().slice(0, 10) ?? null,
     })),
   };
+}
+
+export function currentCoach(assignment: { clientId: string; coachPartyId: string; validFrom: Date; validTo: Date | null } | null, clientId: string) {
+  const today = effectiveDateFilter().validFrom.lte;
+  return assignment && assignment.clientId === clientId && assignment.validFrom <= today &&
+    (!assignment.validTo || assignment.validTo >= today) ? assignment.coachPartyId : undefined;
 }
 
 export function accessGateForPrincipal(

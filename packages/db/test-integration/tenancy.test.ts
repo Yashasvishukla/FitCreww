@@ -5,7 +5,14 @@ import { Prisma, PrismaClient } from '@prisma/client';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { accessGateForPrincipal, assignCoachToOrganizationForUser, confirmPaymentForUser, confirmSettlementForUser, consumeInvite, createInviteForPrincipal, createOrganizationAndInviteForUser, createSettlementForUser, deletePayoutHandleForUser, downloadPayslipForUser, enrollClientForUser, getEarningsForUser, getOrgDashboardForUser, listAssignableCoachesForUser, listClientsForUser, listOrganizationsForUser, PrismaLedgerRepository, recordBaselineForUser, recordClientPaymentForUser, recordOrganizationPaymentForUser, reverseClientPaymentForUser, savePayoutHandleForUser, updatePayoutHandleForUser, updateRefundClawbackRateForUser, withTenant } from '../src/index.js';
 import { ConsoleEmailAdapter, createAccessGate, postLedgerEntry } from '@fitcrew/application';
-import { MemoryPrivateBlobStorage } from '../src/media-pipeline.js';
+import sharp from 'sharp';
+import { memberFixture } from './members.js';
+import { checkSessions } from './session-checks.js';
+import {
+  getClientForUser, getMoneyWorkspaceForUser, getPrincipalForUser, listClientPageForUser, listEvaluationsForUser,
+  listNutritionForUser, listTrainingDashboardForUser, reassignClientCoachForUser,
+} from '../src/index.js';
+import { MemoryPrivateBlobStorage, mintClientPhotoReadUrl, readClientPhoto, uploadClientPhoto, withdrawPhotoConsent } from '../src/media-pipeline.js';
 
 const tenantId = '11111111-1111-4111-8111-111111111111';
 const otherTenantId = '22222222-2222-4222-8222-222222222222';
@@ -45,6 +52,10 @@ describe('tenancy core RLS', () => {
     if (previousPaymentCollectionMode === undefined) delete process.env.PAYMENT_COLLECTION_MODE;
     else process.env.PAYMENT_COLLECTION_MODE = previousPaymentCollectionMode;
   });
+
+  it.runIf(process.env.FITCREW_TEST_WEB === '1')('rechecks permissions with signed-in sessions against the production build', async () => {
+    await checkSessions(adminPrisma, appPrisma);
+  }, 30_000);
 
   it('allows the app role to read only the tenant selected by withTenant', async () => {
     const visibleConfigs = await withTenant(appPrisma, tenantId, async (tx) =>
@@ -148,7 +159,10 @@ describe('tenancy core RLS', () => {
 
   it('records and manually confirms a client payment with ledger and audit atomically', async () => {
     const userId = randomUUID(); const ownerId = randomUUID(); const coachId = randomUUID(); const clientPartyId = randomUUID(); const clientId = randomUUID(); const assignmentId = randomUUID(); const subscriptionId = randomUUID();
-    await adminPrisma.user.create({ data: { id: userId, email: `money-${userId}@fitcrew.test` } });
+    const today = new Date();
+    const planStart = new Date(Date.UTC(today.getUTCFullYear(), today.getUTCMonth() - 1, 1));
+    const planEnd = new Date(Date.UTC(today.getUTCFullYear(), today.getUTCMonth() + 1, 0));
+    await adminPrisma.user.create({ data: { id: userId, tenantMemberships: { create: { tenantId } }, email: `money-${userId}@fitcrew.test` } });
     await withTenant(appPrisma, tenantId, async (tx) => {
       await tx.party.createMany({ data: [
         { id: ownerId, tenantId, userId, kind: 'person', displayName: 'Payment Owner' },
@@ -160,7 +174,7 @@ describe('tenancy core RLS', () => {
       await tx.client.create({ data: { id: clientId, tenantId, partyId: clientPartyId, enrolledByPartyId: ownerId, customPrice: '6000.00' } });
       await tx.clientCoachAssignment.create({ data: { id: assignmentId, tenantId, clientId, coachPartyId: coachId, assignedByPartyId: ownerId, validFrom: new Date('2026-01-01') } });
       await tx.client.updateMany({ where: { id: clientId }, data: { currentCoachAssignmentId: assignmentId } });
-      await tx.subscription.create({ data: { id: subscriptionId, tenantId, clientId, price: '6000.00', totalContractValue: '6000.00', installmentAmount: '3000.00', billingCadence: 'monthly', startDate: new Date('2026-09-01'), durationMonths: 2, endDate: new Date('2026-10-31') } });
+      await tx.subscription.create({ data: { id: subscriptionId, tenantId, clientId, price: '6000.00', totalContractValue: '6000.00', installmentAmount: '3000.00', billingCadence: 'monthly', startDate: planStart, durationMonths: 2, endDate: planEnd } });
     });
     const temporaryHandle = await savePayoutHandleForUser(appPrisma, tenantId, userId, { partyId: ownerId, type: 'phone', value: '+919876543210' });
     await updatePayoutHandleForUser(appPrisma, tenantId, userId, { handleId: temporaryHandle.id, partyId: ownerId, type: 'upi', value: 'owner.secondary@okbank', label: 'Secondary' });
@@ -199,13 +213,30 @@ describe('tenancy core RLS', () => {
     expect(earnings.settlements).toContainEqual(expect.objectContaining({ id: batch.id, totalAmount: '4800', status: 'paid', payslipMediaAssetId: paid.payslipMediaAssetId }));
     const settlementEntry = await withTenant(appPrisma, tenantId, (tx) => tx.ledgerEntry.findFirst({ where: { referenceType: 'settlement', referenceId: batch.id }, include: { lines: true } }));
     expect(settlementEntry?.lines).toHaveLength(2);
-    const coachUserId = randomUUID(); await adminPrisma.user.create({ data: { id: coachUserId, email: `coach-money-${coachUserId}@fitcrew.test` } });
+    const coachUserId = randomUUID(); await adminPrisma.user.create({ data: { id: coachUserId, tenantMemberships: { create: { tenantId } }, email: `coach-money-${coachUserId}@fitcrew.test` } });
     await withTenant(appPrisma, tenantId, async (tx) => { await tx.party.updateMany({ where: { id: coachId }, data: { userId: coachUserId } }); await tx.roleAssignment.create({ data: { tenantId, partyId: coachId, role: 'Coach', scopeType: 'tenant', validFrom: new Date('2026-01-01') } }); });
     const coachEarnings = await getEarningsForUser(appPrisma, tenantId, coachUserId);
     expect(coachEarnings.owner).toBe(false); expect(coachEarnings.accruals.every((row) => row.coachPartyId === coachId)).toBe(true); expect(coachEarnings.settlements).toContainEqual(expect.objectContaining({ id: batch.id }));
     await expect(downloadPayslipForUser(appPrisma, tenantId, coachUserId, paid.payslipMediaAssetId, storage)).resolves.toMatchObject({ filename: expect.stringContaining(batch.id) });
     await expect(withTenant(appPrisma, tenantId, (tx) => tx.payslip.updateMany({ where: { settlementId: batch.id }, data: { netPaid: '1.00' } }))).rejects.toThrow(/append-only/);
     await expect(confirmSettlementForUser(appPrisma, tenantId, userId, { settlementId: batch.id, utr: 'DUPLICATEPAYOUT' }, storage)).rejects.toThrow(/already been processed/);
+
+    // A transfer moves collection duties, never historic rates or liabilities.
+    const replacement = randomUUID();
+    const replacementUser = randomUUID();
+    await withTenant(appPrisma, tenantId, async (tx) => {
+      await tx.user.create({ data: { id: replacementUser, email: `${replacementUser}@fitcrew.test`, tenantMemberships: { create: { tenantId } } } });
+      await tx.party.create({ data: { id: replacement, tenantId, userId: replacementUser, kind: 'person', displayName: 'Replacement' } });
+      await tx.roleAssignment.create({ data: { tenantId, partyId: replacement, role: 'Coach', scopeType: 'tenant', validFrom: planStart } });
+      await tx.engagement.create({ data: { tenantId, upstreamPartyId: ownerId, downstreamPartyId: replacement, commissionRate: '10.00', commissionLifespanMonths: 3, validFrom: planStart } });
+    });
+    const money = (id: string) => getMoneyWorkspaceForUser(appPrisma, tenantId, id);
+    expect((await money(coachUserId)).payments.find((p) => p.id === pending.id)?.accrual?.rateApplied).toBe('20');
+    await reassignClientCoachForUser(appPrisma, tenantId, userId, { clientId, coachPartyId: replacement });
+    expect((await money(coachUserId)).subscriptions).toHaveLength(0);
+    expect((await money(replacementUser)).subscriptions).toHaveLength(1);
+    expect((await money(replacementUser)).payments.find((p) => p.id === pending.id)?.accrual).toBeNull();
+    expect((await money(userId)).payments.find((p) => p.id === pending.id)).toMatchObject({ coachName: 'Payment Coach', accrual: { rateApplied: '20' } });
 
     // 4.5: a paid period stays immutable; its refund is a linked reversal and signed next-period correction.
     await updateRefundClawbackRateForUser(appPrisma, tenantId, userId, '50.00');
@@ -215,7 +246,7 @@ describe('tenancy core RLS', () => {
       original: await tx.paymentRecord.findFirstOrThrow({ where: { id: pending.id } }),
       correction: await tx.paymentRecord.findFirstOrThrow({ where: { id: refund.id } }),
       correctionAccrual: await tx.commissionAccrual.findFirstOrThrow({ where: { paymentId: refund.id } }),
-      correctionEntry: await tx.ledgerEntry.findFirstOrThrow({ where: { referenceType: 'correction', referenceId: refund.id }, include: { lines: true } }),
+      correctionEntry: await tx.ledgerEntry.findFirstOrThrow({ where: { referenceType: 'correction', referenceId: refund.id }, include: { lines: { include: { account: true } } } }),
       originalEntry: await tx.ledgerEntry.findFirstOrThrow({ where: { referenceType: 'payment', referenceId: pending.id } }),
       originalPayslipCount: await tx.payslip.count({ where: { settlementId: batch.id } }),
     }));
@@ -224,6 +255,10 @@ describe('tenancy core RLS', () => {
     expect(refundEvidence.correctionAccrual).toMatchObject({ kind: 'correction', grossAmount: new Prisma.Decimal('-3000.00'), commissionAmount: new Prisma.Decimal('-1800.00'), coachPayableAmount: new Prisma.Decimal('-1200.00'), settlementId: null });
     expect(refundEvidence.correctionEntry.reversesEntryId).toBe(refundEvidence.originalEntry.id);
     expect(refundEvidence.correctionEntry.lines).toHaveLength(4);
+    expect(refundEvidence.correctionAccrual.coachAssignmentId).toBe(assignmentId);
+    expect(refundEvidence.correctionEntry.lines.find((line) => line.account.purpose === 'coach_payable')?.account.partyId).toBe(coachId);
+    expect((await getEarningsForUser(appPrisma, tenantId, coachUserId)).payables).toContainEqual(expect.objectContaining({ coachPartyId: coachId, amount: '-1200.00' }));
+    expect((await getEarningsForUser(appPrisma, tenantId, replacementUser)).accruals).toHaveLength(0);
     expect(refundEvidence.originalPayslipCount).toBe(1);
     const reversedBalances = await withTenant(appPrisma, tenantId, (tx) => tx.$queryRaw<Array<{ purpose: string; balance: Prisma.Decimal }>>`
       SELECT a.purpose::text AS purpose,
@@ -240,6 +275,13 @@ describe('tenancy core RLS', () => {
     expect(reversedBalanceByPurpose.get('refund_absorption_expense')?.equals(new Prisma.Decimal('1200.00'))).toBe(true);
     await expect(reverseClientPaymentForUser(appPrisma, tenantId, userId, { paymentId: pending.id, method: 'upi', utr: 'REFUNDAGAIN123' })).rejects.toThrow(/confirmed, unreversed/);
 
+    // The original coach earns the next installment in a later assignment.
+    await withTenant(appPrisma, tenantId, async (tx) => {
+      const yesterday = new Date(today.getTime() - 86400000);
+      await tx.clientCoachAssignment.update({ where: { id: assignmentId }, data: { validTo: new Date(today.getTime() - 172800000) } });
+      await tx.clientCoachAssignment.updateMany({ where: { clientId, coachPartyId: replacement }, data: { validFrom: yesterday } });
+    });
+    await reassignClientCoachForUser(appPrisma, tenantId, userId, { clientId, coachPartyId: coachId });
     const nextPayment = await recordClientPaymentForUser(appPrisma, tenantId, userId, { subscriptionId, amount: '3000.00', method: 'upi' });
     await confirmPaymentForUser(appPrisma, tenantId, userId, { paymentId: nextPayment.id, utr: 'NEXTCYCLE1234' });
     const nextBatch = await createSettlementForUser(appPrisma, tenantId, userId, { coachPartyId: coachId, periodStart: settlementPeriodStart, periodEnd: settlementPeriodEnd, method: 'upi' });
@@ -522,7 +564,7 @@ describe('tenancy core RLS', () => {
     const email = `hospital-${randomUUID()}@fitcrew.test`;
     const emailAdapter = new ConsoleEmailAdapter();
     await withTenant(appPrisma, tenantId, async (tx) => {
-      await tx.user.create({ data: { id: ownerUserId, email: email.replace('hospital-', 'owner-'), name: 'Hospital Owner' } });
+      await tx.user.create({ data: { id: ownerUserId, tenantMemberships: { create: { tenantId } }, email: email.replace('hospital-', 'owner-'), name: 'Hospital Owner' } });
       await tx.party.create({ data: { id: ownerPartyId, tenantId, userId: ownerUserId, kind: 'person', displayName: 'Hospital Owner', status: 'active' } });
     });
     await withTenant(appPrisma, tenantId, (tx) => tx.roleAssignment.create({
@@ -545,7 +587,7 @@ describe('tenancy core RLS', () => {
     const email = `org-admin-${randomUUID()}@fitcrew.test`;
     const emailAdapter = new ConsoleEmailAdapter();
     await withTenant(appPrisma, tenantId, async (tx) => {
-      await tx.user.create({ data: { id: ownerUserId, email: `owner-${randomUUID()}@fitcrew.test`, name: 'Organization Owner' } });
+      await tx.user.create({ data: { id: ownerUserId, tenantMemberships: { create: { tenantId } }, email: `owner-${randomUUID()}@fitcrew.test`, name: 'Organization Owner' } });
       await tx.party.createMany({ data: [
         { id: ownerPartyId, tenantId, userId: ownerUserId, kind: 'person', displayName: 'Organization Owner', status: 'active' },
         { id: coachPartyId, tenantId, kind: 'person', displayName: 'Tenant Coach', status: 'active' },
@@ -570,10 +612,116 @@ describe('tenancy core RLS', () => {
     expect(await listAssignableCoachesForUser(appPrisma, tenantId, admin.userId, organization.organizationId)).toEqual([{ partyId: coachPartyId, displayName: 'Tenant Coach', email: null }]);
   });
 
+  it('rechecks active party, membership and tenant on each request with the same identity', async () => {
+    const { tenantId, coach, coachParty } = await memberFixture(adminPrisma, appPrisma);
+    const roster = () => listClientsForUser(appPrisma, tenantId, coach);
+    const denied = async () => {
+      expect(await getPrincipalForUser(appPrisma, tenantId, coach)).toBeNull();
+      await expect(roster()).rejects.toThrow('Forbidden');
+      await expect(getMoneyWorkspaceForUser(appPrisma, tenantId, coach)).rejects.toThrow('Forbidden');
+    };
+    expect(await roster()).toHaveLength(2);
+    await adminPrisma.party.update({ where: { id: coachParty }, data: { status: 'inactive' } });
+    await denied();
+    await adminPrisma.party.update({ where: { id: coachParty }, data: { status: 'active' } });
+    await adminPrisma.userTenantMembership.deleteMany({ where: { tenantId, userId: coach } });
+    await denied();
+    await adminPrisma.userTenantMembership.create({ data: { tenantId, userId: coach } });
+    await adminPrisma.tenant.update({ where: { id: tenantId }, data: { status: 'suspended' } });
+    await denied();
+    await adminPrisma.tenant.update({ where: { id: tenantId }, data: { status: 'trial' } });
+    expect(await roster()).toHaveLength(2);
+  });
+
+  it('intersects the current coach assignment with eligible organizations across rosters, searches, training and collections', async () => {
+    const { tenantId, coach, coachParty, x, y, first, second, yesterday, tomorrow, enroll } = await memberFixture(adminPrisma, appPrisma);
+    const money = () => getMoneyWorkspaceForUser(appPrisma, tenantId, coach);
+    const training = () => listTrainingDashboardForUser(appPrisma, tenantId, coach, first);
+    expect((await money()).subscriptions).toHaveLength(2); // Last day is inclusive.
+    await adminPrisma.roleAssignment.updateMany({ where: { partyId: coachParty, scopeId: x }, data: { validTo: yesterday } });
+    expect((await listClientsForUser(appPrisma, tenantId, coach)).map((c) => c.clientId)).toEqual([second]);
+    expect(await listClientPageForUser(appPrisma, tenantId, coach, { query: 'First' })).toMatchObject({ total: 0, clients: [] });
+    expect(await getClientForUser(appPrisma, tenantId, coach, first)).toBeNull();
+    expect((await training()).clients.map((c) => c.clientId)).toEqual([second]);
+    expect((await money()).subscriptions.map((s) => s.clientName)).toEqual(['Second member']);
+    await expect(enroll(x, 'Not allowed')).rejects.toThrow('valid active coach');
+    await expect(recordBaselineForUser(appPrisma, tenantId, coach, { clientId: first, measurements: { weight: 70 }, postureNotes: '' })).rejects.toThrow('Forbidden');
+    await adminPrisma.clientCoachAssignment.updateMany({ where: { clientId: second }, data: { validFrom: yesterday, validTo: yesterday } });
+    expect((await training()).clients).toHaveLength(0);
+    expect((await money()).subscriptions).toHaveLength(0);
+    await expect(listEvaluationsForUser(appPrisma, tenantId, coach, second)).rejects.toThrow('Forbidden');
+    await adminPrisma.roleAssignment.updateMany({ where: { partyId: coachParty, scopeId: y }, data: { validTo: yesterday } });
+    await expect(money()).rejects.toThrow('Forbidden');
+    await expect(training()).rejects.toThrow('Forbidden');
+    await adminPrisma.roleAssignment.updateMany({ where: { partyId: coachParty, scopeId: y }, data: { validFrom: tomorrow, validTo: null } });
+    await expect(training()).rejects.toThrow('Forbidden');
+  });
+
+  it('allows member summaries without leaking billing, agreement terms, notes, measurements, meals or email searches', async () => {
+    const { tenantId, partner, partnerParty, coachParty, first, member, second, owner, x, y, yesterday } = await memberFixture(adminPrisma, appPrisma);
+    await recordBaselineForUser(appPrisma, tenantId, owner, { clientId: first, measurements: { weight: 70 }, postureNotes: 'Sensitive' });
+    await expect(enrollClientForUser(appPrisma, tenantId, partner, {
+      name: 'New member', price: '2500', coachPartyId: coachParty, organizationId: x, schedule: {}, subscriptionDurationMonths: 1,
+      email: `${randomUUID()}@fitcrew.test`, password: randomUUID(), photoConsent: true,
+    })).rejects.toThrow('Organization enrollment');
+    const summary = await listClientsForUser(appPrisma, tenantId, partner);
+    expect(summary.map((c) => c.clientId)).toEqual([first]);
+    expect(summary[0]).not.toHaveProperty('subscription');
+    expect(summary[0]).not.toHaveProperty('photoConsent');
+    expect(summary[0]?.email).toBeNull();
+    expect(await getClientForUser(appPrisma, tenantId, partner, first)).toEqual(summary[0]);
+    expect((await listClientPageForUser(appPrisma, tenantId, partner, { query: member.email })).total).toBe(0);
+    expect((await listOrganizationsForUser(appPrisma, tenantId, partner))[0]).not.toHaveProperty('agreementTerms');
+    expect((await getOrgDashboardForUser(appPrisma, tenantId, partner)).members[0]?.latestEvaluation).toBeTruthy();
+    expect((await listEvaluationsForUser(appPrisma, tenantId, member.id, first))[0]?.postureNotes).toBe('Sensitive');
+    await expect(listEvaluationsForUser(appPrisma, tenantId, partner, first)).rejects.toThrow('Forbidden');
+    await expect(listNutritionForUser(appPrisma, tenantId, partner, first)).rejects.toThrow('Forbidden');
+    await expect(getMoneyWorkspaceForUser(appPrisma, tenantId, partner)).rejects.toThrow('Forbidden');
+    await expect(listTrainingDashboardForUser(appPrisma, tenantId, partner)).rejects.toThrow('Forbidden');
+    await adminPrisma.roleAssignment.create({ data: { tenantId, partyId: partnerParty, role: 'Coach', scopeType: 'organization', scopeId: y, validFrom: yesterday } });
+    await adminPrisma.clientCoachAssignment.updateMany({ where: { clientId: second }, data: { coachPartyId: partnerParty } });
+    expect((await listTrainingDashboardForUser(appPrisma, tenantId, partner)).clients.map((c) => c.clientId)).toEqual([second]);
+    await expect(listEvaluationsForUser(appPrisma, tenantId, partner, first)).rejects.toThrow('Forbidden');
+  });
+
+  it('checks progress consent again for existing photo links, blocks capture, and retries deletion without restoring access', async () => {
+    const { tenantId, owner, coach, partner, first, member } = await memberFixture(adminPrisma, appPrisma);
+    const storage = new MemoryPrivateBlobStorage();
+    const bytes = await sharp({ create: { width: 4, height: 4, channels: 3, background: 'blue' } }).png().toBuffer();
+    const upload = () => uploadClientPhoto(appPrisma, tenantId, coach, { clientId: first, bytes, contentType: 'image/png' }, storage);
+    const { mediaAssetId } = await upload();
+    const key = (await adminPrisma.mediaAsset.findUniqueOrThrow({ where: { id: mediaAssetId } })).blobKey;
+    await recordBaselineForUser(appPrisma, tenantId, coach, { clientId: first, measurements: { weight: 65 }, postureNotes: '', photoAssetIds: [mediaAssetId] });
+    const link = (id: string) => mintClientPhotoReadUrl(appPrisma, tenantId, id, mediaAssetId, storage);
+    const { expiresAt } = await link(owner);
+    const read = (until = expiresAt.getTime()) => readClientPhoto(appPrisma, tenantId, coach, mediaAssetId, until, storage);
+    expect((await read()).length).toBeGreaterThan(0);
+    await expect(read(Date.now() - 1)).rejects.toThrow('expired');
+    await expect(link(partner)).rejects.toThrow('denied');
+    await expect(withdrawPhotoConsent(appPrisma, tenantId, coach, first, storage)).rejects.toThrow('Forbidden');
+    await adminPrisma.client.update({ where: { id: first }, data: { photoConsent: false } });
+    await expect(read()).rejects.toThrow('denied');
+    await expect(link(owner)).rejects.toThrow('denied');
+    await expect(upload()).rejects.toThrow('not permitted');
+    await adminPrisma.client.update({ where: { id: first }, data: { photoConsent: true } });
+    const remove = storage.delete.bind(storage);
+    storage.delete = async () => { throw new Error('offline'); };
+    expect(await withdrawPhotoConsent(appPrisma, tenantId, member.id, first, storage)).toEqual({ withdrawn: true, pendingDeletion: 1 });
+    await expect(read()).rejects.toThrow('denied');
+    await adminPrisma.client.update({ where: { id: first }, data: { photoConsent: true } }); // stale cache cannot re-enable consent
+    await expect(upload()).rejects.toThrow('not permitted');
+    storage.delete = remove;
+    expect(await withdrawPhotoConsent(appPrisma, tenantId, owner, first, storage)).toEqual({ withdrawn: true, pendingDeletion: 0 });
+    await expect(storage.readPrivate(key)).rejects.toThrow('not found');
+    const history = await listEvaluationsForUser(appPrisma, tenantId, owner, first);
+    expect(history[0]).toMatchObject({ photos: [], photosRemoved: true, measurements: { weight: 65 } });
+    expect(await adminPrisma.consentRecord.count({ where: { clientId: first, state: 'withdrawn' } })).toBe(1);
+  });
+
   it('enrolls a client, creates a subscription, and advances after baseline intake', async () => {
     const ownerUserId = randomUUID(); const ownerPartyId = randomUUID(); const coachPartyId = randomUUID();
     await withTenant(appPrisma, tenantId, async (tx) => {
-      await tx.user.create({ data: { id: ownerUserId, email: `${randomUUID()}@fitcrew.test`, name: 'Lifecycle Owner' } });
+      await tx.user.create({ data: { id: ownerUserId, tenantMemberships: { create: { tenantId } }, email: `${randomUUID()}@fitcrew.test`, name: 'Lifecycle Owner' } });
       await tx.party.createMany({ data: [
         { id: ownerPartyId, tenantId, userId: ownerUserId, kind: 'person', displayName: 'Lifecycle Owner', status: 'active' },
         { id: coachPartyId, tenantId, kind: 'person', displayName: 'Lifecycle Coach', status: 'active' },

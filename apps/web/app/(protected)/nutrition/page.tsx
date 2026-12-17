@@ -11,7 +11,7 @@ export default async function NutritionPage({ searchParams }: { searchParams: { 
   const session = await auth();
   if (!session?.user?.id) return null;
   const tenantId = requireTenantContext(searchParams.tenantId);
-  await requireFeature(session.user.id, tenantId, ['OwnerAdmin', 'Coach', 'OrgAdmin', 'Client']);
+  await requireFeature(session.user.id, tenantId, ['OwnerAdmin', 'Coach', 'Client']);
 
   let clientPage: Awaited<ReturnType<typeof listClientPageForUser>>;
   try { clientPage = await listClientPageForUser(prisma, tenantId, session.user.id); } catch {

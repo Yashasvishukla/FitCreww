@@ -7,7 +7,7 @@ type Organization = {
   organizationId: string;
   name: string;
   status: string;
-  agreementTerms: unknown;
+  agreementTerms?: unknown;
   assignedCoachPartyIds: string[];
   coaches: { partyId: string; displayName: string }[];
 };

@@ -5,8 +5,10 @@
 export { IDENTITY_ACCESS_MODULE } from './identity-access/index.js';
 export {
   canAccess,
+  coachClientScope,
   createAccessGate,
   effectiveAssignments,
+  effectiveDateFilter,
   scopeQuery,
 } from './identity-access/index.js';
 export { ConsoleEmailAdapter } from './notifications/index.js';

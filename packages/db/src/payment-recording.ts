@@ -1,10 +1,10 @@
-import { effectiveAssignments, ManualConfirmationSource, PercentageWithLifespanWindow, postLedgerEntry, type CommissionResult, type PostLedgerInput } from '@fitcrew/application';
+import { coachClientScope, effectiveAssignments, effectiveDateFilter, ManualConfirmationSource, PercentageWithLifespanWindow, postLedgerEntry, type CommissionResult, type PostLedgerInput } from '@fitcrew/application';
 import { Money } from '@fitcrew/domain';
 import { Prisma, type PrismaClient } from '@prisma/client';
 import Razorpay from 'razorpay';
-import { validatePaymentVerification, validateWebhookSignature } from 'razorpay/dist/utils/razorpay-utils';
+import { validatePaymentVerification, validateWebhookSignature } from 'razorpay/dist/utils/razorpay-utils.js';
 import { createHash, createHmac, randomUUID } from 'node:crypto';
-import { accessGateForPrincipal, resolvePrincipal } from './access-gate.js';
+import { accessGateForPrincipal, currentCoach, resolvePrincipal } from './access-gate.js';
 import { PrismaLedgerRepository } from './ledger.js';
 import { withTenant } from './with-tenant.js';
 
@@ -78,10 +78,10 @@ export async function recordClientPaymentForUser(client: PrismaClient, tenantId:
     const principal = await requirePrincipal(tx, tenantId, userId);
     const subscription = await tx.subscription.findFirst({ where: { id: input.subscriptionId }, include: { payments: true, client: { include: { currentCoachAssignment: true } } } });
     const assignment = subscription?.client.currentCoachAssignment;
-    if (!subscription || !assignment || !(await accessGateForPrincipal(tx, principal).can(principal, 'create', { type: 'payment', tenantId, coachPartyId: assignment.coachPartyId, organizationId: subscription.client.organizationId ?? undefined }))) throw new PaymentRecordingError('Forbidden.');
+    if (!subscription || !assignment || !currentCoach(assignment, subscription.client.id) || !(await accessGateForPrincipal(tx, principal).can(principal, 'create', { type: 'payment', tenantId, coachPartyId: assignment.coachPartyId, organizationId: subscription.client.organizationId ?? undefined }))) throw new PaymentRecordingError('Forbidden.');
     const owner = effectiveAssignments(principal).some((assignment) => assignment.role === 'OwnerAdmin' && assignment.scopeType === 'tenant')
       ? await tx.party.findFirst({ where: { id: principal.partyId, status: 'active' } })
-      : (await tx.engagement.findFirst({ where: { downstreamPartyId: assignment.coachPartyId, validTo: null }, include: { upstreamParty: true }, orderBy: { validFrom: 'desc' } }))?.upstreamParty;
+      : (await tx.engagement.findFirst({ where: { downstreamPartyId: assignment.coachPartyId, ...effectiveDateFilter() }, include: { upstreamParty: true }, orderBy: { validFrom: 'desc' } }))?.upstreamParty;
     if (!owner) throw new PaymentRecordingError('Tenant owner was not found.');
     // A gateway timeout happens after this local record is created. Keep the
     // same financial identity on retry instead of advancing the installment or
@@ -163,7 +163,7 @@ export async function confirmRazorpayPaymentForUser(client: PrismaClient, tenant
     const assignment = payment.subscription?.client.currentCoachAssignment;
     const allowed = payment.purpose === 'org_agreement'
       ? effectiveAssignments(actor).some((assignment) => assignment.role === 'OwnerAdmin' && assignment.scopeType === 'tenant')
-      : assignment && await accessGateForPrincipal(tx, actor).can(actor, 'create', { type: 'payment', tenantId, coachPartyId: assignment.coachPartyId, organizationId: payment.subscription?.client.organizationId ?? undefined });
+      : assignment && payment.subscription && currentCoach(assignment, payment.subscription.client.id) && await accessGateForPrincipal(tx, actor).can(actor, 'create', { type: 'payment', tenantId, coachPartyId: assignment.coachPartyId, organizationId: payment.subscription?.client.organizationId ?? undefined });
     if (!allowed) throw new PaymentRecordingError('Forbidden.');
     verifyRazorpaySignature(input);
     // Checkout and Razorpay's webhook race each other. A matching, signed
@@ -284,10 +284,9 @@ export async function confirmPaymentForUser(client: PrismaClient, tenantId: stri
 export async function reverseClientPaymentForUser(client: PrismaClient, tenantId: string, userId: string, input: ReversePaymentInput) {
   return withTenant(client as never, tenantId, async (tx: Tx) => {
     const principal = await requireOwner(tx, tenantId, userId);
-    const original = await tx.paymentRecord.findFirst({ where: { id: input.paymentId }, include: { commissionAccruals: true, subscription: { include: { client: { include: { currentCoachAssignment: true } } } } } });
+    const original = await tx.paymentRecord.findFirst({ where: { id: input.paymentId }, include: { commissionAccruals: { include: { coachAssignment: true } } } });
     const accrual = original?.commissionAccruals.find((row) => row.kind === 'earning');
-    const assignment = original?.subscription?.client.currentCoachAssignment;
-    if (!original || original.purpose !== 'client_subscription' || original.status !== 'confirmed' || !original.subscription || !assignment) throw new PaymentRecordingError('Only a confirmed, unreversed client payment can be refunded.');
+    if (!original || original.purpose !== 'client_subscription' || original.status !== 'confirmed' || !original.subscriptionId) throw new PaymentRecordingError('Only a confirmed, unreversed client payment can be refunded.');
     const confirmation = await new ManualConfirmationSource(input).awaitConfirmation(original.id); await validateProof(tx, confirmation.proofMediaAssetId);
     const config = await tx.tenantConfig.findFirstOrThrow({ where: { tenantId } });
     const grossMinor = decimalToMinor(original.amount.toString());
@@ -304,7 +303,7 @@ export async function reverseClientPaymentForUser(client: PrismaClient, tenantId
     const lines: Array<PostLedgerInput['lines'][number]> = [{ partyId: original.payeePartyId, purpose: 'owner_cash', direction: 'credit', amountMinor: grossMinor }];
     if (accrual) {
       if (originalCommissionMinor > 0n) lines.push({ partyId: original.payeePartyId, purpose: 'commission_income', direction: 'debit', amountMinor: originalCommissionMinor });
-      if (coachClawbackMinor > 0n) lines.push({ partyId: assignment.coachPartyId, purpose: 'coach_payable', direction: 'debit', amountMinor: coachClawbackMinor });
+      if (coachClawbackMinor > 0n) lines.push({ partyId: accrual.coachAssignment.coachPartyId, purpose: 'coach_payable', direction: 'debit', amountMinor: coachClawbackMinor });
       if (ownerAbsorptionMinor > 0n) lines.push({ partyId: original.payeePartyId, purpose: 'refund_absorption_expense', direction: 'debit', amountMinor: ownerAbsorptionMinor });
     } else lines.push({ partyId: original.payerPartyId, purpose: 'client_receivable', direction: 'debit', amountMinor: grossMinor });
     await postLedgerEntry(new PrismaLedgerRepository(tx), { tenantId, description: `Refund of client payment ${original.id}`, referenceType: 'correction', referenceId: correction.id, reversesEntryId: originalEntry.id, lines });
@@ -322,18 +321,23 @@ export async function getMoneyWorkspaceForUser(client: PrismaClient, tenantId: s
   return withTenant(client as never, tenantId, async (tx: Tx) => {
     const principal = await requirePrincipal(tx, tenantId, userId);
     const ownerAccess = effectiveAssignments(principal).some((assignment) => assignment.role === 'OwnerAdmin' && assignment.scopeType === 'tenant');
+    if (!ownerAccess && !effectiveAssignments(principal).some((a) => a.role === 'Coach')) throw new PaymentRecordingError('Forbidden.');
+    const clientScope = coachClientScope(principal);
     const owner = ownerAccess
       ? await tx.party.findFirst({ where: { id: principal.partyId } })
-      : (await tx.engagement.findFirst({ where: { downstreamPartyId: principal.partyId, validTo: null }, include: { upstreamParty: true }, orderBy: { validFrom: 'desc' } }))?.upstreamParty;
+      : (await tx.engagement.findFirst({ where: { downstreamPartyId: principal.partyId, ...effectiveDateFilter() }, include: { upstreamParty: true }, orderBy: { validFrom: 'desc' } }))?.upstreamParty;
     if (!owner) throw new PaymentRecordingError('Tenant owner was not found.');
-    const paymentWhere = ownerAccess ? { tenantId } : { tenantId, subscription: { client: { currentCoachAssignment: { coachPartyId: principal.partyId } } } };
+    const paymentWhere = ownerAccess ? { tenantId } : { tenantId, subscription: { client: clientScope } };
     const period = reportingPeriod(reportingMonth);
     const [handles, payments, subscriptions, organizations, config] = await Promise.all([
       tx.payoutHandle.findMany({ where: ownerAccess ? { tenantId } : { tenantId, partyId: { in: [owner.id, principal.partyId] } }, include: { party: true }, orderBy: [{ isDefault: 'desc' }, { createdAt: 'asc' }] }),
-      tx.paymentRecord.findMany({ where: { ...paymentWhere, OR: [{ createdAt: { gte: period.start, lt: period.end } }, { confirmedAt: { gte: period.start, lt: period.end } }] }, include: { payer: { include: { enrolledClients: { include: { currentCoachAssignment: { include: { coachParty: true } } } } } }, payee: true, commissionAccruals: true, subscription: { include: { client: { include: { party: true, currentCoachAssignment: { include: { coachParty: true } } } } } } }, orderBy: { createdAt: 'desc' }, take: 250 }),
+      tx.paymentRecord.findMany({ where: { ...paymentWhere, OR: [{ createdAt: { gte: period.start, lt: period.end } }, { confirmedAt: { gte: period.start, lt: period.end } }] }, include: { payer: { include: { enrolledClients: { include: { currentCoachAssignment: { include: { coachParty: true } } } } } }, payee: true, commissionAccruals: {
+        where: ownerAccess ? { tenantId } : { coachAssignment: { coachPartyId: principal.partyId } },
+        include: { coachAssignment: { select: { coachParty: { select: { displayName: true } } } } },
+      }, subscription: { include: { client: { include: { party: true, currentCoachAssignment: { include: { coachParty: true } } } } } } }, orderBy: { createdAt: 'desc' }, take: 250 }),
       tx.subscription.findMany({ where: ownerAccess
         ? { tenantId, status: 'active' }
-        : { tenantId, status: 'active', client: { currentCoachAssignment: { coachPartyId: principal.partyId } } }, include: { payments: true, client: { include: { party: true, currentCoachAssignment: { include: { coachParty: true } } } } }, orderBy: { endDate: 'desc' } }),
+        : { tenantId, status: 'active', client: clientScope }, include: { payments: true, client: { include: { party: true, currentCoachAssignment: { include: { coachParty: true } } } } }, orderBy: { endDate: 'desc' } }),
       ownerAccess ? tx.organization.findMany({ where: { tenantId, status: 'active' }, include: { party: true }, orderBy: { createdAt: 'desc' } }) : Promise.resolve([]),
       tx.tenantConfig.findFirstOrThrow({ where: { tenantId } }),
     ]);
@@ -359,7 +363,7 @@ export async function getMoneyWorkspaceForUser(client: PrismaClient, tenantId: s
       return { confirmedInstallmentCount: new Set(confirmed.map((payment) => payment.installmentNumber).filter((number): number is number => number !== null)).size, installmentCount: count, remainingInstallmentCount: count - new Set(confirmed.map((payment) => payment.installmentNumber).filter((number): number is number => number !== null)).size, remainingBalance: minorUnitsToAmount(decimalToMinor(subscription.totalContractValue.toString()) - confirmedMinor) };
     };
     const plan = (subscription: SubscriptionPlan) => ({ id: subscription.id, clientName: subscription.client.party.displayName, coachName: subscription.client.currentCoachAssignment?.coachParty.displayName ?? null, billingCadence: subscription.billingCadence, totalContractValue: subscription.totalContractValue.toString(), installmentAmount: subscription.installmentAmount.toString(), durationMonths: subscription.durationMonths, ...subscriptionSummary(subscription) });
-    return { ownerAccess, principalPartyId: principal.partyId, ownerPartyId: owner.id, reportingPeriod: { key: period.key, label: period.label, start: period.start.toISOString(), end: period.end.toISOString() }, refundCoachClawbackRate: config.refundCoachClawbackRate.toString(), handles: handles.map((h) => ({ id: h.id, partyId: h.partyId, partyName: h.party.displayName, type: h.type, value: h.value, label: h.label, isDefault: h.isDefault })), payments: payments.map((p) => { const accrual = p.commissionAccruals[0]; const coachName = p.subscription?.client.currentCoachAssignment?.coachParty.displayName ?? p.payer.enrolledClients[0]?.currentCoachAssignment?.coachParty.displayName ?? (p.purpose === 'coach_payout' ? p.payee.displayName : null); return { id: p.id, subscriptionId: p.subscriptionId, purpose: p.purpose, reversesPaymentId: p.reversesPaymentId, clientName: p.subscription?.client.party.displayName ?? p.payer.displayName, coachName, amount: p.amount.toString(), method: p.method, status: p.status, utr: p.utr, gatewayProvider: p.gatewayProvider, gatewayOrderId: p.gatewayOrderId, installmentNumber: p.installmentNumber, billingPeriodStart: p.billingPeriodStart?.toISOString() ?? null, billingPeriodEnd: p.billingPeriodEnd?.toISOString() ?? null, createdAt: p.createdAt.toISOString(), confirmedAt: p.confirmedAt?.toISOString() ?? null, accrual: accrual ? { kind: accrual.kind, commissionAmount: accrual.commissionAmount.toString(), coachPayableAmount: accrual.coachPayableAmount.toString(), rateApplied: accrual.rateApplied.toString(), withinLifespan: accrual.withinLifespan, windowEndAt: accrual.windowEndAt.toISOString() } : null }; }), subscriptions: subscriptions.map(plan), collectionsDue: scheduledSubscriptions.map(({ subscription, due, paymentStatus, canCollect }) => ({ ...plan(subscription), price: due.amount, installmentNumber: due.installmentNumber, billingPeriodStart: isoDate(due.periodStart), billingPeriodEnd: isoDate(due.periodEnd), paymentStatus, canCollect })), organizations: organizations.map((organization) => ({ id: organization.id, name: organization.party.displayName })) };
+    return { ownerAccess, principalPartyId: principal.partyId, ownerPartyId: owner.id, reportingPeriod: { key: period.key, label: period.label, start: period.start.toISOString(), end: period.end.toISOString() }, refundCoachClawbackRate: config.refundCoachClawbackRate.toString(), handles: handles.map((h) => ({ id: h.id, partyId: h.partyId, partyName: h.party.displayName, type: h.type, value: h.value, label: h.label, isDefault: h.isDefault })), payments: payments.map((p) => { const accrual = p.commissionAccruals[0]; const coachName = accrual?.coachAssignment.coachParty.displayName ?? p.subscription?.client.currentCoachAssignment?.coachParty.displayName ?? p.payer.enrolledClients[0]?.currentCoachAssignment?.coachParty.displayName ?? (p.purpose === 'coach_payout' ? p.payee.displayName : null); return { id: p.id, subscriptionId: p.subscriptionId, purpose: p.purpose, reversesPaymentId: p.reversesPaymentId, clientName: p.subscription?.client.party.displayName ?? p.payer.displayName, coachName, amount: p.amount.toString(), method: p.method, status: p.status, utr: p.utr, gatewayProvider: p.gatewayProvider, gatewayOrderId: p.gatewayOrderId, installmentNumber: p.installmentNumber, billingPeriodStart: p.billingPeriodStart?.toISOString() ?? null, billingPeriodEnd: p.billingPeriodEnd?.toISOString() ?? null, createdAt: p.createdAt.toISOString(), confirmedAt: p.confirmedAt?.toISOString() ?? null, accrual: accrual ? { kind: accrual.kind, commissionAmount: accrual.commissionAmount.toString(), coachPayableAmount: accrual.coachPayableAmount.toString(), rateApplied: accrual.rateApplied.toString(), withinLifespan: accrual.withinLifespan, windowEndAt: accrual.windowEndAt.toISOString() } : null }; }), subscriptions: subscriptions.map(plan), collectionsDue: scheduledSubscriptions.map(({ subscription, due, paymentStatus, canCollect }) => ({ ...plan(subscription), price: due.amount, installmentNumber: due.installmentNumber, billingPeriodStart: isoDate(due.periodStart), billingPeriodEnd: isoDate(due.periodEnd), paymentStatus, canCollect })), organizations: organizations.map((organization) => ({ id: organization.id, name: organization.party.displayName })) };
   });
 }
 

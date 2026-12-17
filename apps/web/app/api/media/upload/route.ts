@@ -1,6 +1,6 @@
 import { prisma } from '@fitcrew/db';
 import { cleanMediaPipelineError, uploadClientPhoto } from '@fitcrew/db/media-pipeline';
-import { mediaStorage } from '@/lib/media-storage';
+import { photoStorage } from '@/lib/media-storage';
 import { auth } from '@/auth';
 import { NextResponse } from 'next/server';
 
@@ -20,7 +20,7 @@ export async function POST(request: Request) {
   const file = form.get('photo');
   if (!(file instanceof File)) return NextResponse.json({ error: 'Photo is required.' }, { status: 400 });
   try {
-    return NextResponse.json(await uploadClientPhoto(prisma, tenantId, session.user.id, { clientId, contentType: file.type, bytes: new Uint8Array(await file.arrayBuffer()) }, mediaStorage), { status: 201 });
+    return NextResponse.json(await uploadClientPhoto(prisma, tenantId, session.user.id, { clientId, contentType: file.type, bytes: new Uint8Array(await file.arrayBuffer()) }, photoStorage), { status: 201 });
   } catch (error) {
     return NextResponse.json({ error: cleanMediaPipelineError(error) }, { status: 400 });
   }

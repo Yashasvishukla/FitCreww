@@ -10,10 +10,10 @@ import { AccessFallback } from '../access-fallback';
 export default async function ClientsPage({ searchParams }: { searchParams: { tenantId?: string } }) {
   const session = await auth(); if (!session?.user?.id) return null; const tenantId = requireTenantContext(searchParams.tenantId);
   const principal = await getPrincipalForUser(prisma, tenantId, session.user.id).catch(() => null);
-  if (principal?.assignments.some((assignment) => assignment.role === 'Client')) {
+  if (principal && hasRole(principal, 'Client') && !hasRole(principal, 'OwnerAdmin')) {
     const own = await listClientsForUser(prisma, tenantId, session.user.id);
     const client = own[0];
-    if (client) return <ClientHome tenantId={tenantId} userId={session.user.id} clientId={client.clientId} name={client.name} />;
+    if (client) return <ClientHome tenantId={tenantId} userId={session.user.id} clientId={client.clientId} name={client.name} photoConsent={client.photoConsent} pendingPhotoDeletion={client.pendingPhotoDeletion} />;
   }
   const authorizedPrincipal = await requireFeature(session.user.id, tenantId, ['OwnerAdmin', 'Coach', 'OrgAdmin']);
   let clients: Awaited<ReturnType<typeof listClientsForUser>> = []; let coaches: Awaited<ReturnType<typeof listCoachRosterForUser>> = []; let organizations: Awaited<ReturnType<typeof listOrganizationsForUser>> = []; let loadError = false;

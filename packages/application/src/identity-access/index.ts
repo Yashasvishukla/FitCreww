@@ -127,9 +127,11 @@ export function canAccess(
     }
 
     if (assignment.role === 'OrgAdmin' && assignment.scopeType === 'organization') {
-      const belongsToOrganization = (resource.organizationId ?? resource.id) === assignment.scopeId;
-      const canRead = resource.type === 'organization' || resource.type === 'client' || resource.type === 'session'
-        || resource.type === 'plan' || resource.type === 'evaluation';
+      const belongsToOrganization = !!assignment.scopeId &&
+        (resource.type === 'organization' ? resource.id ?? resource.organizationId : resource.organizationId) === assignment.scopeId;
+      // Progress summaries are projected by the organization dashboard. Detailed
+      // evaluations, meals, plans and sessions require an independent grant.
+      const canRead = resource.type === 'organization' || resource.type === 'client';
       const canManageMember = resource.type === 'client' && (action === 'create' || action === 'update');
       return belongsToOrganization && ((action === 'read' && canRead) || canManageMember);
     }
@@ -148,6 +150,23 @@ export function effectiveAssignments(principal: Principal, now = new Date()): re
   const day = now.toISOString().slice(0, 10);
   return principal.assignments.filter((assignment) => assignment.validFrom <= day
     && (assignment.validTo === null || assignment.validTo >= day));
+}
+
+export function effectiveDateFilter(now = new Date()) {
+  const day = new Date(now.toISOString().slice(0, 10));
+  return { validFrom: { lte: day }, OR: [{ validTo: null }, { validTo: { gte: day } }] };
+}
+
+/** Scope for duties that require a current coaching relationship, even for mixed roles. */
+export function coachClientScope(principal: Principal, now = new Date()) {
+  const grants = effectiveAssignments(principal, now).filter((role) => role.role === 'Coach');
+  const tenantWide = grants.some((role) => role.scopeType === 'tenant');
+  const ids = grants.flatMap((role) => role.scopeType === 'organization' && role.scopeId ? [role.scopeId] : []);
+  return {
+    tenantId: principal.tenantId,
+    currentCoachAssignment: { coachPartyId: principal.partyId, ...effectiveDateFilter(now) },
+    ...(!tenantWide && { organizationId: { in: ids } }),
+  };
 }
 
 export function scopeQuery(principal: Principal, modelName: string, now = new Date()): Record<string, unknown> {
@@ -177,7 +196,7 @@ export function scopeQuery(principal: Principal, modelName: string, now = new Da
     // organizations into the admin's client list.
     return { tenantId: principal.tenantId, organizationId: { in: organizationIds } };
   }
-  if (coach && modelName === 'Client') return { tenantId: principal.tenantId, currentCoachAssignment: { coachPartyId: principal.partyId } };
+  if (coach && modelName === 'Client') return coachClientScope(principal, now);
 
   if (modelName === 'Party') {
     return { tenantId: principal.tenantId, id: principal.partyId };
