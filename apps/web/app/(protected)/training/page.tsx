@@ -9,7 +9,7 @@ export default async function TrainingPage({ searchParams }: { searchParams: { t
   const session = await auth();
   if (!session?.user?.id) return null;
   const tenantId = requireTenantContext(searchParams.tenantId);
-  const principal = await requireFeature(session.user.id, tenantId, ['OwnerAdmin', 'Coach', 'OrgAdmin']);
+  const principal = await requireFeature(session.user.id, tenantId, ['OwnerAdmin', 'Coach']);
   const canEditTraining = hasRole(principal, 'OwnerAdmin') || hasRole(principal, 'Coach');
   let dashboard: Awaited<ReturnType<typeof listTrainingDashboardForUser>> | null = null;
   let loadError = false;

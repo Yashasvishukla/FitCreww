@@ -1,6 +1,6 @@
 import { effectiveAssignments } from '@fitcrew/application';
 import { Prisma, PrismaClient } from '@prisma/client';
-import { accessGateForPrincipal, resolvePrincipal } from './access-gate.js';
+import { accessGateForPrincipal, currentCoach, resolvePrincipal } from './access-gate.js';
 import { withTenant } from './with-tenant.js';
 
 type Tx = Prisma.TransactionClient;
@@ -98,12 +98,14 @@ export async function listTrainingDashboardForUser(client: PrismaClient, tenantI
     const principal = await resolvePrincipal(tx, tenantId, userId);
     if (!principal) throw new TrainingOperationsError('Forbidden.');
     const gate = accessGateForPrincipal(tx, principal);
-    const clientWhere = gate.scopeQuery(principal, 'Client') as Prisma.ClientWhereInput;
+    // A partner role grants summaries only. It must never expand a second role's detailed roster.
+    const details = { ...principal, assignments: principal.assignments.filter((a) => a.role !== 'OrgAdmin') };
+    if (!details.assignments.length) throw new TrainingOperationsError('Forbidden.');
+    const clientWhere = gate.scopeQuery(details, 'Client') as Prisma.ClientWhereInput;
     const clients = await tx.client.findMany({ where: clientWhere, include: { party: true, currentCoachAssignment: true }, orderBy: { party: { displayName: 'asc' } } });
     const visibleClientIds = clients.map((entry) => entry.id);
     const activeClientId = selectedClientId && visibleClientIds.includes(selectedClientId) ? selectedClientId : visibleClientIds[0];
     const now = new Date();
-    const currentStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
     const historyStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 3, 1));
     const [user, exercises, currentPlan, planHistory, sessions, dueEvaluations, progressSessions] = await Promise.all([
       tx.user.findUnique({ where: { id: userId }, select: { defaultRestSeconds: true } }),
@@ -122,12 +124,12 @@ export async function listTrainingDashboardForUser(client: PrismaClient, tenantI
       planHistory: planHistory.map((plan) => ({ id: plan.id, version: plan.version, createdAt: plan.createdAt.toISOString() })),
       sessions: sessions.map((row) => { const performed = normalizeExerciseList(row.exercisesPerformed); return { id: row.id, clientId: row.clientId, clientName: row.client.party.displayName, sessionDate: toPlainDate(row.sessionDate), startTime: row.startTime, endTime: row.endTime, exerciseCount: performed.length, exercises: performed, notes: row.notes }; }),
       dueEvaluations: dueEvaluations.map((row) => ({ id: row.id, clientId: row.clientId, clientName: row.client.party.displayName, nextDueDate: toPlainDate(row.nextDueDate), cadence: row.schedule.cadence })),
-      monthlyProgress: activeClientId ? monthlyTrainingProgress(progressSessions, historyStart, currentStart) : null,
+      monthlyProgress: activeClientId ? monthlyTrainingProgress(progressSessions, historyStart) : null,
     };
   });
 }
 
-function monthlyTrainingProgress(rows: readonly { sessionDate: Date; exercisesPerformed: Prisma.JsonValue }[], historyStart: Date, currentStart: Date): { current: MonthlyTrainingVolume; previous: MonthlyTrainingVolume; months: readonly MonthlyTrainingVolume[]; exercises: readonly ExerciseMonthlyProgress[] } {
+function monthlyTrainingProgress(rows: readonly { sessionDate: Date; exercisesPerformed: Prisma.JsonValue }[], historyStart: Date): { current: MonthlyTrainingVolume; previous: MonthlyTrainingVolume; months: readonly MonthlyTrainingVolume[]; exercises: readonly ExerciseMonthlyProgress[] } {
   const make = (start: Date) => ({ key: toPlainDate(start).slice(0, 7), label: new Intl.DateTimeFormat('en-IN', { month: 'short' }).format(start), sessions: 0, sets: 0, reps: 0 });
   const months = Array.from({ length: 4 }, (_, index) => make(new Date(Date.UTC(historyStart.getUTCFullYear(), historyStart.getUTCMonth() + index, 1))));
   const previous = months[2]!; const current = months[3]!;
@@ -317,7 +319,7 @@ async function requirePrincipal(tx: Tx, tenantId: string, userId: string) {
 async function requireVisibleClient(tx: Tx, tenantId: string, userId: string, clientId: string, resourceType: 'session' | 'plan' | 'evaluation') {
   const principal = await requirePrincipal(tx, tenantId, userId);
   const clientRecord = await tx.client.findFirst({ where: { id: clientId }, include: { currentCoachAssignment: true } });
-  if (!clientRecord || !clientRecord.currentCoachAssignment) throw new TrainingOperationsError('Forbidden.');
+  if (!clientRecord || !clientRecord.currentCoachAssignment || !currentCoach(clientRecord.currentCoachAssignment, clientRecord.id)) throw new TrainingOperationsError('Forbidden.');
   const allowed = await accessGateForPrincipal(tx, principal).can(principal, 'update', { type: resourceType, tenantId, clientId: clientRecord.id, coachPartyId: clientRecord.currentCoachAssignment.coachPartyId, organizationId: clientRecord.organizationId ?? undefined });
   if (!allowed) throw new TrainingOperationsError('Forbidden.');
   return { principal, clientRecord };

@@ -57,3 +57,11 @@ jobs:
 
       - name: Unit tests
         run: pnpm test
+
+      - name: Check permissions on the production build with synthetic records
+        env:
+          APP_DATABASE_URL: "postgresql://fitcrew_app:fitcrew_app@localhost:5432/fitcrew?schema=public"
+          FITCREW_TEST_WEB: "1"
+        run: |
+          pnpm --filter @fitcrew/db migrate:deploy
+          pnpm --filter @fitcrew/db test:integration

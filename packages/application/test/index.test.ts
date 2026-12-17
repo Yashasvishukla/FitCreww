@@ -96,7 +96,10 @@ describe('AccessGate permission matrix', () => {
   });
 
   it('returns query predicates instead of an in-memory filter', () => {
-    expect(createAccessGate().scopeQuery(coach, 'Client')).toEqual({ tenantId, currentCoachAssignment: { coachPartyId: coachId } });
+    const today = new Date('2026-09-04');
+    expect(createAccessGate(today).scopeQuery(coach, 'Client')).toEqual({
+      tenantId, currentCoachAssignment: { coachPartyId: coachId, validFrom: { lte: today }, OR: [{ validTo: null }, { validTo: { gte: today } }] },
+    });
     expect(createAccessGate().scopeQuery(owner, 'Client')).toEqual({ tenantId });
     expect(createAccessGate().scopeQuery(coach, 'Engagement')).toEqual({ id: { in: [] } });
   });
@@ -126,7 +129,7 @@ describe('AccessGate permission matrix', () => {
 
     expect(canAccess(orgAdmin, 'create', { type: 'client', organizationId: 'org-1' })).toBe(true);
     expect(canAccess(orgAdmin, 'update', { type: 'client', organizationId: 'org-1' })).toBe(true);
-    expect(canAccess(orgAdmin, 'read', { type: 'evaluation', organizationId: 'org-1' })).toBe(true);
+    expect(canAccess(orgAdmin, 'read', { type: 'evaluation', organizationId: 'org-1' })).toBe(false);
     expect(canAccess(orgAdmin, 'update', { type: 'session', organizationId: 'org-1' })).toBe(false);
     expect(canAccess(orgAdmin, 'update', { type: 'plan', organizationId: 'org-1' })).toBe(false);
     expect(canAccess(orgAdmin, 'read', { type: 'photo', organizationId: 'org-1' })).toBe(false);

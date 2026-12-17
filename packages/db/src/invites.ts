@@ -151,7 +151,7 @@ export async function consumeInvite(
   validatePasswordSetup(input);
 
   return withTenant(prisma as never, input.tenantId, async (tx: TransactionClient) => {
-    const invite = await tx.invite.findFirst({ where: { tokenHash } });
+    const invite = await tx.invite.findFirst({ where: { tokenHash, tenant: { status: { in: ['trial', 'active'] } } } });
     if (!invite || invite.consumedAt || invite.expiresAt <= now) {
       throw new InviteError('This invite link is invalid or expired.');
     }

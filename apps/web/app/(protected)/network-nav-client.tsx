@@ -3,7 +3,8 @@
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { useEffect, useMemo, useState } from 'react';
-import type { AppRole } from './network-nav';
+import type { PrincipalAssignment } from '@fitcrew/application';
+type AppRole = PrincipalAssignment['role'];
 
 type NavLink = { href: string; label: string; roles: readonly AppRole[] };
 const ownerOnly: readonly AppRole[] = ['OwnerAdmin'];
@@ -14,8 +15,8 @@ const links: readonly NavLink[] = [
   { href: '/coaches', label: 'Coaches', roles: ownerOnly },
   { href: '/organizations', label: 'Organizations', roles: ['OwnerAdmin', 'OrgAdmin'] },
   { href: '/clients', label: 'Clients', roles: clientFacing },
-  { href: '/nutrition', label: 'Nutrition', roles: ['OwnerAdmin', 'Coach', 'OrgAdmin', 'Client'] },
-  { href: '/training', label: 'Training', roles: clientFacing },
+  { href: '/nutrition', label: 'Nutrition', roles: ['OwnerAdmin', 'Coach', 'Client'] },
+  { href: '/training', label: 'Training', roles: ['OwnerAdmin', 'Coach'] },
   { href: '/money', label: 'Money', roles: ['OwnerAdmin', 'Coach'] },
   { href: '/earnings', label: 'Earnings', roles: ['OwnerAdmin', 'Coach'] },
   { href: '/profile', label: 'Account', roles: ['OwnerAdmin', 'Coach', 'OrgAdmin', 'Client'] },

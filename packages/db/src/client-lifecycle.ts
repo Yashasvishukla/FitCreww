@@ -1,9 +1,10 @@
-import { effectiveAssignments } from '@fitcrew/application';
+import { effectiveAssignments, effectiveDateFilter, type Principal } from '@fitcrew/application';
 import { DomainError, Money } from '@fitcrew/domain';
 import { Prisma, PrismaClient } from '@prisma/client';
-import { accessGateForPrincipal, resolvePrincipal } from './access-gate.js';
+import { accessGateForPrincipal, currentCoach, resolvePrincipal } from './access-gate.js';
 import { prisma } from './prisma.js';
 import { withTenant } from './with-tenant.js';
+import { hasPhotoConsent } from './media-pipeline.js';
 import { hashPassword } from './password.js';
 
 type Tx = Prisma.TransactionClient;
@@ -13,7 +14,7 @@ export type BaselineInput = { clientId: string; measurements: Record<string, num
 export type EvaluationInput = BaselineInput & { evaluatedAt?: string };
 export type SatisfactionInput = { clientId: string; score: number; comment?: string };
 export type NutritionInput = { clientId: string; foodName: string; mealType: 'breakfast' | 'lunch' | 'dinner' | 'snack'; inputSource?: 'text' | 'camera' | 'barcode' | 'manual'; quantityText?: string; servingGrams?: number; loggedAt?: string; notes?: string; photoAssetId?: string; nutrition?: Partial<Pick<NutritionEstimate, 'calories' | 'proteinGrams' | 'carbGrams' | 'fatGrams' | 'fiberGrams' | 'confidence'>> };
-export type ClientListEntry = { clientId: string; name: string; email: string | null; organizationId: string | null; coachPartyId: string | null; coachName?: string | null; status: string; workflowState: string | null; photoConsent: boolean; subscription?: { billingCadence: 'upfront' | 'monthly'; totalContractValue: string; installmentAmount: string; durationMonths: number; startDate: string; endDate: string; remainingBalance: string; remainingInstallments: number } | null; };
+export type ClientListEntry = { clientId: string; name: string; email: string | null; organizationId: string | null; coachPartyId: string | null; coachName?: string | null; status: string; workflowState: string | null; photoConsent?: boolean; pendingPhotoDeletion?: boolean; subscription?: { billingCadence: 'upfront' | 'monthly'; totalContractValue: string; installmentAmount: string; durationMonths: number; startDate: string; endDate: string; remainingBalance: string; remainingInstallments: number } | null; };
 export type ClientPage = { clients: ClientListEntry[]; total: number; page: number; pageSize: number };
 export type NutritionEstimateSource = 'usda-fdc' | 'fitcrew-local' | 'manual';
 export type NutritionEstimate = { foodName: string; servingGrams: number; calories: number; proteinGrams: number; carbGrams: number; fatGrams: number; fiberGrams: number; confidence: number; matchedFood: string; source: NutritionEstimateSource; sourceId?: string; dataType?: string };
@@ -43,8 +44,11 @@ export async function enrollClientForUser(client: PrismaClient, tenantId: string
       ? input.organizationId ?? (organizationAdminIds.length === 1 ? organizationAdminIds[0] : null)
       : input.organizationId;
     if (!isOwner && organizationAdminIds.length > 0 && (!organizationId || !organizationAdminIds.includes(organizationId))) throw new ClientLifecycleError('An organization-scoped client is required.');
+    if (!isOwner && organizationAdminIds.length && (input.password || input.email || input.photoConsent)) {
+      throw new ClientLifecycleError('Organization enrollment cannot set client credentials or grant photo access.');
+    }
     const coachScopes = organizationId && !isOwner ? [{ scopeType: 'organization' as const, scopeId: organizationId }] : organizationId ? [{ scopeType: 'tenant' as const }, { scopeType: 'organization' as const, scopeId: organizationId }] : [{ scopeType: 'tenant' as const }];
-    const coach = await tx.party.findFirst({ where: { id: input.coachPartyId, kind: 'person', status: 'active', roleAssignments: { some: { role: 'Coach', OR: coachScopes } } } });
+    const coach = await tx.party.findFirst({ where: { id: input.coachPartyId, kind: 'person', status: 'active', roleAssignments: { some: { role: 'Coach', ...effectiveDateFilter(), AND: [{ OR: coachScopes }] } } } });
     if (!coach) throw new ClientLifecycleError('A valid active coach is required.');
     if (organizationId) {
       const organization = await tx.organization.findFirst({ where: { id: organizationId, tenantId, status: 'active' } });
@@ -71,17 +75,41 @@ export async function enrollClientForUser(client: PrismaClient, tenantId: string
   });
 }
 
+function isPartnerRoster(principal: Principal) {
+  const roles = effectiveAssignments(principal);
+  return roles.some((role) => role.role === 'OrgAdmin') && !roles.some((role) => role.role === 'OwnerAdmin' || role.role === 'Client');
+}
+
+// Allowlist partner fields at the database boundary, including paginated searches and detail lookups.
+async function memberSummaries(tx: Tx, where: Prisma.ClientWhereInput, skip?: number, take?: number): Promise<ClientListEntry[]> {
+  const rows = await tx.client.findMany({
+    where, skip, take, orderBy: { party: { displayName: 'asc' } },
+    select: {
+      id: true, organizationId: true, status: true, workflowState: true, party: { select: { displayName: true } },
+      currentCoachAssignment: { select: { coachPartyId: true, coachParty: { select: { displayName: true } } } },
+    },
+  });
+  return rows.map((row) => ({
+    clientId: row.id, name: row.party.displayName, email: null, organizationId: row.organizationId,
+    coachPartyId: row.currentCoachAssignment?.coachPartyId ?? null, coachName: row.currentCoachAssignment?.coachParty.displayName ?? null,
+    status: row.status, workflowState: row.workflowState,
+  }));
+}
+
 export async function listClientsForUser(client: PrismaClient, tenantId: string, userId: string): Promise<readonly ClientListEntry[]> {
   return withTenant(client as never, tenantId, async (tx: Tx) => {
     const principal = await resolvePrincipal(tx, tenantId, userId);
     if (!principal) throw new ClientLifecycleError('Forbidden.');
-    const rows = await tx.client.findMany({ where: accessGateForPrincipal(tx, principal).scopeQuery(principal, 'Client') as never, include: { party: { include: { user: { select: { email: true } } } }, currentCoachAssignment: { include: { coachParty: true } }, subscriptions: { where: { status: 'active' }, include: { payments: true }, orderBy: { endDate: 'desc' }, take: 1 } }, orderBy: { party: { displayName: 'asc' } } });
+    const where = accessGateForPrincipal(tx, principal).scopeQuery(principal, 'Client') as Prisma.ClientWhereInput;
+    if (isPartnerRoster(principal)) return memberSummaries(tx, where);
+    const rows = await tx.client.findMany({ where, include: { party: { include: { user: { select: { email: true } } } }, currentCoachAssignment: { include: { coachParty: true } },
+      mediaAssets: { where: { status: 'removed', removedAt: null }, select: { id: true }, take: 1 }, subscriptions: { where: { status: 'active' }, include: { payments: true }, orderBy: { endDate: 'desc' }, take: 1 } }, orderBy: { party: { displayName: 'asc' } } });
     return rows.map((row) => {
       const subscription = row.subscriptions[0];
       const confirmedAmount = subscription?.payments.filter((payment) => payment.purpose === 'client_subscription' && payment.status === 'confirmed').reduce((total, payment) => total + Number(payment.amount.toString()), 0) ?? 0;
       const confirmedInstallments = subscription ? new Set(subscription.payments.filter((payment) => payment.purpose === 'client_subscription' && payment.status === 'confirmed' && payment.installmentNumber !== null).map((payment) => payment.installmentNumber)).size : 0;
       const installmentCount = subscription?.billingCadence === 'monthly' ? subscription.durationMonths : 1;
-      return { clientId: row.id, name: row.party.displayName, email: row.party.user?.email ?? null, organizationId: row.organizationId, coachPartyId: row.currentCoachAssignment?.coachPartyId ?? null, coachName: row.currentCoachAssignment?.coachParty.displayName ?? null, status: row.status, workflowState: row.workflowState, photoConsent: row.photoConsent, subscription: subscription ? { billingCadence: subscription.billingCadence, totalContractValue: subscription.totalContractValue.toString(), installmentAmount: subscription.installmentAmount.toString(), durationMonths: subscription.durationMonths, startDate: subscription.startDate.toISOString(), endDate: subscription.endDate.toISOString(), remainingBalance: Math.max(0, Number(subscription.totalContractValue.toString()) - confirmedAmount).toFixed(2), remainingInstallments: Math.max(0, installmentCount - confirmedInstallments) } : null };
+      return { clientId: row.id, name: row.party.displayName, email: row.party.user?.email ?? null, organizationId: row.organizationId, coachPartyId: row.currentCoachAssignment?.coachPartyId ?? null, coachName: row.currentCoachAssignment?.coachParty.displayName ?? null, status: row.status, workflowState: row.workflowState, photoConsent: row.photoConsent, pendingPhotoDeletion: row.mediaAssets.length > 0, subscription: subscription ? { billingCadence: subscription.billingCadence, totalContractValue: subscription.totalContractValue.toString(), installmentAmount: subscription.installmentAmount.toString(), durationMonths: subscription.durationMonths, startDate: subscription.startDate.toISOString(), endDate: subscription.endDate.toISOString(), remainingBalance: Math.max(0, Number(subscription.totalContractValue.toString()) - confirmedAmount).toFixed(2), remainingInstallments: Math.max(0, installmentCount - confirmedInstallments) } : null };
     });
   });
 }
@@ -94,6 +122,11 @@ export async function listClientPageForUser(client: PrismaClient, tenantId: stri
     const pageSize = Math.min(20, Math.max(5, Math.floor(options.pageSize ?? 8)));
     const query = options.query?.trim();
     const scope = accessGateForPrincipal(tx, principal).scopeQuery(principal, 'Client');
+    if (isPartnerRoster(principal)) {
+      const where: Prisma.ClientWhereInput = query ? { AND: [scope, { party: { displayName: { contains: query, mode: 'insensitive' } } }] } : scope;
+      const clients = await memberSummaries(tx, where, (page - 1) * pageSize, pageSize);
+      return { clients, total: await tx.client.count({ where }), page, pageSize };
+    }
     const where = query ? { AND: [scope, { party: { OR: [{ displayName: { contains: query, mode: 'insensitive' } }, { user: { email: { contains: query, mode: 'insensitive' } } }] } }] } : scope;
     const [rows, total] = await Promise.all([tx.client.findMany({ where: where as never, include: { party: { include: { user: { select: { email: true } } } }, currentCoachAssignment: true }, orderBy: { party: { displayName: 'asc' } }, skip: (page - 1) * pageSize, take: pageSize }), tx.client.count({ where: where as never })]);
     return { clients: rows.map((row) => ({ clientId: row.id, name: row.party.displayName, email: row.party.user?.email ?? null, organizationId: row.organizationId, coachPartyId: row.currentCoachAssignment?.coachPartyId ?? null, status: row.status, workflowState: row.workflowState, photoConsent: row.photoConsent })), total, page, pageSize };
@@ -104,7 +137,9 @@ export async function getClientForUser(client: PrismaClient, tenantId: string, u
   return withTenant(client as never, tenantId, async (tx: Tx) => {
     const principal = await resolvePrincipal(tx, tenantId, userId);
     if (!principal) throw new ClientLifecycleError('Forbidden.');
-    const row = await tx.client.findFirst({ where: { AND: [accessGateForPrincipal(tx, principal).scopeQuery(principal, 'Client'), { id: clientId }] } as never, include: { party: { include: { user: { select: { email: true } } } }, currentCoachAssignment: true } });
+    const where = { AND: [accessGateForPrincipal(tx, principal).scopeQuery(principal, 'Client'), { id: clientId }] };
+    if (isPartnerRoster(principal)) return (await memberSummaries(tx, where, 0, 1))[0] ?? null;
+    const row = await tx.client.findFirst({ where, include: { party: { include: { user: { select: { email: true } } } }, currentCoachAssignment: true } });
     return row ? { clientId: row.id, name: row.party.displayName, email: row.party.user?.email ?? null, organizationId: row.organizationId, coachPartyId: row.currentCoachAssignment?.coachPartyId ?? null, status: row.status, workflowState: row.workflowState, photoConsent: row.photoConsent } : null;
   });
 }
@@ -119,11 +154,17 @@ export async function reassignClientCoachForUser(client: PrismaClient, tenantId:
     if (!(await accessGateForPrincipal(tx, principal).can(principal, 'update', { type: 'client', id: record.id, tenantId, organizationId: record.organizationId ?? undefined }))) throw new ClientLifecycleError('Forbidden.');
     const isOwner = effectiveAssignments(principal).some((assignment) => assignment.role === 'OwnerAdmin' && assignment.scopeType === 'tenant');
     const coachScopes = record.organizationId && !isOwner ? [{ scopeType: 'organization' as const, scopeId: record.organizationId }] : record.organizationId ? [{ scopeType: 'tenant' as const }, { scopeType: 'organization' as const, scopeId: record.organizationId }] : [{ scopeType: 'tenant' as const }];
-    const coach = await tx.party.findFirst({ where: { id: input.coachPartyId, tenantId, kind: 'person', status: 'active', roleAssignments: { some: { role: 'Coach', validTo: null, OR: coachScopes } } } });
+    const coach = await tx.party.findFirst({ where: { id: input.coachPartyId, tenantId, kind: 'person', status: 'active', roleAssignments: { some: { role: 'Coach', ...effectiveDateFilter(), AND: [{ OR: coachScopes }] } } } });
     if (!coach) throw new ClientLifecycleError('A valid coach for this organization is required.');
     const from = today();
-    if (record.currentCoachAssignment && record.currentCoachAssignment.coachPartyId === coach.id) return { assignmentId: record.currentCoachAssignment.id, clientId: record.id };
-    if (record.currentCoachAssignment) await tx.clientCoachAssignment.update({ where: { id: record.currentCoachAssignment.id }, data: { validTo: new Date(from.getTime() - 86400000) } });
+    if (record.currentCoachAssignment && currentCoach(record.currentCoachAssignment, record.id) === coach.id) return { assignmentId: record.currentCoachAssignment.id, clientId: record.id };
+    if (record.currentCoachAssignment) {
+      const prior = record.currentCoachAssignment;
+      if (prior.validFrom >= from) throw new ClientLifecycleError('Coach changes must start after the previous assignment’s first day.');
+      if (!prior.validTo || prior.validTo >= from) {
+        await tx.clientCoachAssignment.update({ where: { id: prior.id }, data: { validTo: new Date(from.getTime() - 86400000) } });
+      }
+    }
     const assignment = await tx.clientCoachAssignment.create({ data: { tenantId, clientId: record.id, coachPartyId: coach.id, assignedByPartyId: principal.partyId, validFrom: from, reason: input.reason?.trim() || null } });
     await tx.client.update({ where: { id: record.id }, data: { currentCoachAssignmentId: assignment.id } });
     return { assignmentId: assignment.id, clientId: record.id };
@@ -135,9 +176,9 @@ export async function recordBaselineForUser(client: PrismaClient, tenantId: stri
     const principal = await resolvePrincipal(tx, tenantId, userId);
     if (!principal) throw new ClientLifecycleError('Forbidden.');
     const record = await tx.client.findFirst({ where: { id: input.clientId }, include: { currentCoachAssignment: true } });
-    if (!record || !record.currentCoachAssignment || !(await accessGateForPrincipal(tx, principal).can(principal, 'update', { type: 'evaluation', tenantId, clientId: record.id, coachPartyId: record.currentCoachAssignment.coachPartyId, organizationId: record.organizationId ?? undefined } as never))) throw new ClientLifecycleError('Forbidden.');
+    if (!record || !record.currentCoachAssignment || !(await accessGateForPrincipal(tx, principal).can(principal, 'update', { type: 'evaluation', tenantId, clientId: record.id, coachPartyId: currentCoach(record.currentCoachAssignment, record.id), organizationId: record.organizationId ?? undefined } as never))) throw new ClientLifecycleError('Forbidden.');
     if (Object.values(input.measurements).some((value) => !Number.isFinite(value) || value < 0)) throw new ClientLifecycleError('Measurements must be non-negative numbers.');
-    if (input.photoAssetIds?.length && !record.photoConsent) throw new ClientLifecycleError('Photo consent is required before capture.');
+    if (input.photoAssetIds?.length && !await hasPhotoConsent(tx, record)) throw new ClientLifecycleError('Photo consent is required before capture.');
     const evaluation = await tx.evaluation.create({ data: { tenantId, clientId: record.id, coachAssignmentId: record.currentCoachAssignment.id, evaluatedByPartyId: principal.partyId, evaluatedAt: new Date(), type: 'baseline', measurements: input.measurements, postureNotes: input.postureNotes.trim(), deltas: {}, cadenceContext: { stage: 'baseline-intake' } } });
     if (input.photoAssetIds?.length) {
       const assets = await tx.mediaAsset.findMany({ where: { id: { in: input.photoAssetIds }, tenantId, clientId: record.id, status: 'active' }, select: { id: true } });
@@ -154,7 +195,7 @@ export async function recordEvaluationForUser(client: PrismaClient, tenantId: st
     const principal = await resolvePrincipal(tx, tenantId, userId);
     if (!principal) throw new ClientLifecycleError('Forbidden.');
     const record = await tx.client.findFirst({ where: { id: input.clientId }, include: { currentCoachAssignment: true } });
-    if (!record?.currentCoachAssignment || !(await accessGateForPrincipal(tx, principal).can(principal, 'update', { type: 'evaluation', tenantId, clientId: record.id, coachPartyId: record.currentCoachAssignment.coachPartyId, organizationId: record.organizationId ?? undefined } as never))) throw new ClientLifecycleError('Forbidden.');
+    if (!record?.currentCoachAssignment || !(await accessGateForPrincipal(tx, principal).can(principal, 'update', { type: 'evaluation', tenantId, clientId: record.id, coachPartyId: currentCoach(record.currentCoachAssignment, record.id), organizationId: record.organizationId ?? undefined } as never))) throw new ClientLifecycleError('Forbidden.');
     validateMeasurements(input.measurements);
     const previous = await tx.evaluation.findFirst({ where: { tenantId, clientId: record.id }, orderBy: { evaluatedAt: 'desc' } });
     const deltas = Object.fromEntries(Object.entries(input.measurements).flatMap(([key, value]) => {
@@ -162,7 +203,7 @@ export async function recordEvaluationForUser(client: PrismaClient, tenantId: st
       return Number.isFinite(old) ? [[key, value - old]] : [];
     }));
     const photos = input.photoAssetIds ?? [];
-    if (photos.length && !record.photoConsent) throw new ClientLifecycleError('Photo consent is required before capture.');
+    if (photos.length && !await hasPhotoConsent(tx, record)) throw new ClientLifecycleError('Photo consent is required before capture.');
     if (photos.length) {
       const assets = await tx.mediaAsset.findMany({ where: { id: { in: photos }, tenantId, clientId: record.id, status: 'active' }, select: { id: true } });
       if (assets.length !== new Set(photos).size) throw new ClientLifecycleError('Photo assets are invalid or belong to another client.');
@@ -176,8 +217,10 @@ export async function recordEvaluationForUser(client: PrismaClient, tenantId: st
 export async function listEvaluationsForUser(client: PrismaClient, tenantId: string, userId: string, clientId: string) {
   return withTenant(client as never, tenantId, async (tx: Tx) => {
     const { clientRecord } = await requireEvaluationClient(tx, tenantId, userId, clientId, 'read');
-    const rows = await tx.evaluation.findMany({ where: { tenantId, clientId: clientRecord.id }, include: { photos: { include: { mediaAsset: true } } }, orderBy: { evaluatedAt: 'asc' } });
-    return rows.map((row) => ({ id: row.id, type: row.type, evaluatedAt: row.evaluatedAt.toISOString(), measurements: row.measurements, postureNotes: row.postureNotes, deltas: row.deltas, photos: row.photos.map((photo) => ({ id: photo.id, mediaAssetId: photo.mediaAssetId, viewType: photo.viewType })) }));
+    const rows = await tx.evaluation.findMany({ where: { tenantId, clientId: clientRecord.id }, include: { photos: { select: { id: true, mediaAssetId: true, viewType: true, mediaAsset: { select: { status: true } } } } }, orderBy: { evaluatedAt: 'asc' } });
+    const consent = await hasPhotoConsent(tx, clientRecord);
+    return rows.map((row) => ({ id: row.id, type: row.type, evaluatedAt: row.evaluatedAt.toISOString(), measurements: row.measurements, postureNotes: row.postureNotes, deltas: row.deltas, photosRemoved: row.photos.some((photo) => photo.mediaAsset.status === 'removed'),
+      photos: consent ? row.photos.filter((photo) => photo.mediaAsset.status === 'active').map((photo) => ({ id: photo.id, mediaAssetId: photo.mediaAssetId, viewType: photo.viewType })) : [] }));
   });
 }
 
@@ -207,6 +250,7 @@ export async function recordNutritionForUser(client: PrismaClient, tenantId: str
       confidence: normalizeConfidence(input.nutrition?.confidence ?? estimate.confidence),
     };
     if (input.photoAssetId) {
+      if (!await hasPhotoConsent(tx, clientRecord)) throw new ClientLifecycleError('Photo consent is required before capture.');
       const asset = await tx.mediaAsset.findFirst({ where: { id: input.photoAssetId, tenantId, clientId: clientRecord.id, status: 'active' }, select: { id: true } });
       if (!asset) throw new ClientLifecycleError('Food photo asset is invalid.');
     }
@@ -276,7 +320,7 @@ async function requireEvaluationClient(tx: Tx, tenantId: string, userId: string,
   const clientRecord = await tx.client.findFirst({ where: { id: clientId }, include: { currentCoachAssignment: true } });
   if (!clientRecord) throw new ClientLifecycleError('Forbidden.');
   const isClientRead = action === 'read' && effectiveAssignments(principal).some((assignment) => assignment.role === 'Client' && assignment.scopeType === 'self');
-  if ((!isClientRead && !clientRecord.currentCoachAssignment) || !(await accessGateForPrincipal(tx, principal).can(principal, action, { type: 'evaluation', tenantId, clientId, ownerPartyId: clientRecord.partyId, coachPartyId: clientRecord.currentCoachAssignment?.coachPartyId, organizationId: clientRecord.organizationId ?? undefined } as never))) throw new ClientLifecycleError('Forbidden.');
+  if ((!isClientRead && !clientRecord.currentCoachAssignment) || !(await accessGateForPrincipal(tx, principal).can(principal, action, { type: 'evaluation', tenantId, clientId, ownerPartyId: clientRecord.partyId, coachPartyId: currentCoach(clientRecord.currentCoachAssignment, clientRecord.id), organizationId: clientRecord.organizationId ?? undefined } as never))) throw new ClientLifecycleError('Forbidden.');
   return { principal, clientRecord };
 }
 

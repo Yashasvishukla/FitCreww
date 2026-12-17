@@ -7,6 +7,7 @@ import { ProgressPanel } from './progress-panel';
 import { SatisfactionForm } from './satisfaction-form';
 import { NetworkNav } from '../../network-nav';
 import { hasRole, requireFeature, requireTenantContext } from '@/lib/authorization';
+import { WithdrawPhotos } from '../withdraw-photos';
 import { CoachAssignmentForm } from './coach-assignment-form';
 import { AccessFallback } from '../../access-fallback';
 
@@ -20,6 +21,21 @@ export default async function ClientIntakePage({ params, searchParams }: { param
   let client = null;
   try { client = (await listClientsForUser(prisma, tenantId, session.user.id)).find((entry) => entry.clientId === params.id) ?? null; } catch { client = null; }
   if (!client) return <main className="dashboard-page"><NetworkNav tenantId={tenantId} /><AccessFallback tenantId={tenantId} eyebrow="Client record" title="Client is not visible in this scope" message="The client may be outside your coach or organization assignment, archived, or no longer connected to this workspace. Use the client roster to open a record you can access." primaryHref="/clients" primaryLabel="Back to clients" /></main>;
+
+  if (client.photoConsent === undefined) {
+    const options = await listAssignableCoachesForUser(prisma, tenantId, session.user.id, client.organizationId).catch(() => []);
+    return <main className="dashboard-page client-progress-page">
+      <NetworkNav tenantId={tenantId} />
+      <section className="surface client-record-card">
+        <Link href={`/clients?tenantId=${encodeURIComponent(tenantId)}`}>‹ All clients</Link>
+        <h1>{client.name}</h1>
+        <p>Member status · {client.status}</p>
+        <p>Coach · {client.coachName ?? 'Unassigned'}</p>
+        {options.length > 0 && <CoachAssignmentForm tenantId={tenantId} clientId={params.id} coaches={options} currentCoachId={client.coachPartyId} />}
+        <Link className="text-link" href={`/organizations?tenantId=${encodeURIComponent(tenantId)}`}>View progress summaries</Link>
+      </section>
+    </main>;
+  }
 
   let evaluations: Evaluation[] = [];
   try { evaluations = await listEvaluationsForUser(prisma, tenantId, session.user.id, params.id); } catch { /* Keep the workspace usable if history is temporarily unavailable. */ }
@@ -45,11 +61,13 @@ export default async function ClientIntakePage({ params, searchParams }: { param
       <div className="client-progress-main">
         <section className="surface client-next-step"><div><p className="eyebrow">Next step</p><h2>{nextAction.label}</h2><p className="muted">{nextAction.copy}</p></div><a className="primary-button" href={nextAction.href}>{baseline ? 'New check-in' : 'Start baseline'}</a></section>
         <section className="surface client-trajectory"><div className="section-heading"><div><p className="eyebrow">Progress</p><h2>Trajectory</h2></div><span className="count-label">{evaluations.length} snapshots</span></div><ProgressPanel tenantId={tenantId} clientId={params.id} initial={evaluations} /></section>
-        <section className="surface client-timeline"><div className="section-heading"><div><p className="eyebrow">Timeline</p><h2>Measurement history</h2></div></div>{evaluations.length ? <div className="client-timeline-list">{[...evaluations].reverse().map((evaluation) => <article className="client-timeline-event" key={evaluation.id}><time>{formatShortDate(evaluation.evaluatedAt)}</time><div><h3>{evaluation.type === 'baseline' ? 'Baseline captured' : 'Progress check-in'}</h3><p>{measurement(evaluation, 'weight') ? `${measurement(evaluation, 'weight')} kg` : 'Measurements saved'}{measurement(evaluation, 'bodyFatPct') ? ` · ${measurement(evaluation, 'bodyFatPct')}% body fat` : ''}</p></div><span>{deltaLabel(evaluation.deltas)}</span></article>)}</div> : <p className="client-empty-state">No measurements yet. Record a baseline to begin this client’s progress story.</p>}</section>
+        <section className="surface client-timeline"><div className="section-heading"><div><p className="eyebrow">Timeline</p><h2>Measurement history</h2></div></div>{evaluations.length ? <div className="client-timeline-list">{[...evaluations].reverse().map((evaluation) => <article className="client-timeline-event" key={evaluation.id}><time>{formatShortDate(evaluation.evaluatedAt)}</time><div><h3>{evaluation.type === 'baseline' ? 'Baseline captured' : 'Progress check-in'}</h3><p>{measurement(evaluation, 'weight') ? `${measurement(evaluation, 'weight')} kg` : 'Measurements saved'}{measurement(evaluation, 'bodyFatPct') ? ` · ${measurement(evaluation, 'bodyFatPct')}% body fat` : ''}</p>{evaluation.photosRemoved && <p>Photo removed</p>}</div><span>{deltaLabel(evaluation.deltas)}</span></article>)}</div> : <p className="client-empty-state">No measurements yet. Record a baseline to begin this client’s progress story.</p>}</section>
       </div>
       <aside className="client-progress-side">
         <section className="surface client-nutrition-card"><p className="eyebrow">Nutrition</p><h2>{nutrition.totals.calories} kcal today</h2><p className="muted">{nutrition.entries.length ? `${nutrition.entries.length} foods logged · P ${nutrition.totals.proteinGrams}g` : 'No foods logged yet. Add the first meal in the nutrition journal.'}</p><Link className="text-link" href={nutritionHref}>Open nutrition journal <span>→</span></Link></section>
         <section className="surface client-record-card"><p className="eyebrow">Client setup</p><div><span>Baseline</span><strong>{baseline ? 'Complete' : 'Needed'}</strong></div><div><span>Photo consent</span><strong>{client.photoConsent ? 'Granted' : 'Not granted'}</strong></div><div><span>Client status</span><strong>{client.status}</strong></div></section>
+        {hasRole(principal, 'OwnerAdmin') && (client.photoConsent || client.pendingPhotoDeletion) &&
+          <WithdrawPhotos tenantId={tenantId} clientId={params.id} granted={client.photoConsent} />}
         {coaches.length ? <section className="surface client-coach-card"><div className="section-heading"><div><p className="eyebrow">Responsibility</p><h2>Coach</h2></div></div><CoachAssignmentForm tenantId={tenantId} clientId={params.id} coaches={coaches} currentCoachId={client.coachPartyId} /></section> : null}
       </aside>
     </div>

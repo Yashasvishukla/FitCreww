@@ -50,3 +50,9 @@ const connectionString = process.env.AZURE_STORAGE_CONNECTION_STRING;
 export const mediaStorage: PrivateBlobStorage = connectionString && process.env.AZURE_STORAGE_CONTAINER
   ? new AzurePrivateBlobStorage(connectionString, process.env.AZURE_STORAGE_CONTAINER)
   : new LocalPrivateBlobStorage();
+
+// Never persist a progress photo on a serverless instance or return it as a data URL.
+const unavailable = async (): Promise<never> => { throw new MediaPipelineError('Private photo storage is unavailable.'); };
+export const photoStorage: PrivateBlobStorage = process.env.NODE_ENV === 'production' && mediaStorage instanceof LocalPrivateBlobStorage
+  ? { requirePrivateContainer: unavailable, putPrivate: unavailable, readPrivate: unavailable, createReadUrl: unavailable, delete: unavailable }
+  : mediaStorage;
