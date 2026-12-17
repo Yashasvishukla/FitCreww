@@ -1,6 +1,7 @@
 'use client';
 
 import { FormEvent, useState } from 'react';
+import { PasswordField } from '../../password-field';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { signIn } from 'next-auth/react';
@@ -44,7 +45,7 @@ export function InviteAcceptForm({ tenantId, token }: { tenantId: string; token:
 
     if (!result.email || typeof password !== 'string') {
       setPending(false);
-      setStep('idle');
+      setStep('ready');
       setError('Account created. Please sign in to continue.');
       return;
     }
@@ -77,7 +78,7 @@ export function InviteAcceptForm({ tenantId, token }: { tenantId: string; token:
   }
 
   const disabled = pending || !tenantId || !token;
-  const buttonLabel = step === 'ready' ? 'Workspace ready' : step === 'signing-in' ? 'Opening workspace...' : step === 'creating' ? 'Creating account...' : 'Continue';
+  const buttonLabel = step === 'ready' && !error ? 'Workspace ready' : step === 'signing-in' ? 'Opening workspace...' : step === 'creating' ? 'Creating account...' : 'Continue';
   const statusMessage = step === 'ready'
     ? 'Account ready. Taking you to your workspace...'
     : step === 'signing-in'
@@ -88,11 +89,7 @@ export function InviteAcceptForm({ tenantId, token }: { tenantId: string; token:
 
   return (
     <form action="#" className="auth-form" onSubmit={submit}>
-      <div className="auth-progress" aria-hidden="true">
-        <span className={step === 'idle' || step === 'creating' ? 'current' : 'complete'}>Account</span>
-        <span className={step === 'signing-in' ? 'current' : step === 'ready' ? 'complete' : ''}>Workspace</span>
-      </div>
-      {statusMessage ? (
+      {statusMessage && !error ? (
         <div className="auth-transition" role="status" aria-live="polite">
           <span aria-hidden="true" />
           <p>{statusMessage}</p>
@@ -102,15 +99,12 @@ export function InviteAcceptForm({ tenantId, token }: { tenantId: string; token:
         <span>Your name</span>
         <input name="displayName" type="text" required maxLength={200} autoComplete="name" autoFocus disabled={pending} />
       </label>
-      <label>
-        <span>Create password</span>
-        <input name="password" type="password" required minLength={12} maxLength={1024} autoComplete="new-password" disabled={pending} />
-      </label>
-      <p className="muted">Use at least 12 characters. This link works once and expires after 24 hours.</p>
+      <PasswordField creating disabled={pending} />
+      <p className="muted">Your invitation works once and expires after 24 hours.</p>
       {error ? <p className="form-error" role="alert">{error}</p> : null}
-      <button className="primary-button" type="submit" disabled={disabled} aria-busy={pending}>
+      {step !== 'ready' && <button className="primary-button" type="submit" disabled={disabled} aria-busy={pending}>
         {buttonLabel}
-      </button>
+      </button>}
       {!tenantId || !token ? <p className="form-status" role="status">This onboarding link is missing invite details.</p> : null}
       {step === 'ready' ? (
         <Link className="secondary-button" href={error ? `/sign-in?${new URLSearchParams({ callbackUrl: workspaceHref })}` : workspaceHref}>

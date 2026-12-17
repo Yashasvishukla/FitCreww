@@ -1,5 +1,7 @@
 'use client';
 
+import { Icon } from '../design';
+import { PasswordField } from '../password-field';
 import { useFormState, useFormStatus } from 'react-dom';
 import { signInWithCredentials, type SignInState } from './actions';
 
@@ -10,7 +12,7 @@ function SubmitButton() {
 
   return (
     <button className="primary-button" type="submit" disabled={pending}>
-      {pending ? 'Signing in...' : 'Sign in'}
+      {pending ? 'Signing in…' : <>Sign in <Icon name="arrow" /></>}
     </button>
   );
 }
@@ -22,13 +24,10 @@ export function SignInForm({ redirectTo }: { redirectTo: string }) {
     <form action={formAction} className="auth-form">
       <input name="redirectTo" type="hidden" value={redirectTo} />
       <label>
-        <span>Email</span>
-        <input autoComplete="email" name="email" type="email" required maxLength={320} />
+        <span>Email address</span>
+        <input autoComplete="email" placeholder="you@example.com" autoCapitalize="none" name="email" type="email" required maxLength={320} />
       </label>
-      <label>
-        <span>Password</span>
-        <input autoComplete="current-password" name="password" type="password" required maxLength={1024} />
-      </label>
+      <PasswordField />
       {state.error ? <p className="form-error" role="alert">{state.error}</p> : null}
       <SubmitButton />
     </form>

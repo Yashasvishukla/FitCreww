@@ -1,6 +1,8 @@
 import type { Metadata } from 'next';
 import '@fitcrew/ui/tokens.css';
 import './globals.css';
+import './workspace.css';
+import './overview.css';
 
 export const metadata: Metadata = {
   title: 'FitCrew',

@@ -2,7 +2,7 @@ import Link from 'next/link';
 import { auth } from '@/auth';
 import { getClientForUser, listClientPageForUser, listNutritionForUser, prisma, type NutritionDaySummary } from '@fitcrew/db';
 import { NetworkNav } from '../network-nav';
-import { requireFeature, requireTenantContext } from '@/lib/authorization';
+import { hasRole, requireFeature, requireTenantContext } from '@/lib/authorization';
 import { AccessFallback } from '../access-fallback';
 import { NutritionPanel } from '../clients/[id]/nutrition-panel';
 import { ClientSwitcher } from '../client-switcher';
@@ -11,7 +11,7 @@ export default async function NutritionPage({ searchParams }: { searchParams: { 
   const session = await auth();
   if (!session?.user?.id) return null;
   const tenantId = requireTenantContext(searchParams.tenantId);
-  await requireFeature(session.user.id, tenantId, ['OwnerAdmin', 'Coach', 'Client']);
+  const principal = await requireFeature(session.user.id, tenantId, ['OwnerAdmin', 'Coach', 'Client']);
 
   let clientPage: Awaited<ReturnType<typeof listClientPageForUser>>;
   try { clientPage = await listClientPageForUser(prisma, tenantId, session.user.id); } catch {
@@ -35,24 +35,16 @@ export default async function NutritionPage({ searchParams }: { searchParams: { 
   return (
     <main className="dashboard-page nutrition-page">
       <NetworkNav tenantId={tenantId} />
-      <header className="training-hero nutrition-hero">
-        <div>
-          <p className="eyebrow">Nutrition journal</p>
-          <h1>Nutrition</h1>
-          <p className="muted">A focused daily log for meals, calories, macros, and nutrition history.</p>
-        </div>
+      <header className="page-title">
+        <h1>Nutrition</h1>
+        {selected && clientPage.total > 1 && <ClientSwitcher tenantId={tenantId} selected={selected} initial={clientPage} />}
       </header>
-      <div className="nutrition-workspace">
-        {selected ? <ClientSwitcher tenantId={tenantId} selected={selected} initial={clientPage} /> : <aside className="surface nutrition-client-picker"><div className="client-empty-state"><strong>No clients visible.</strong><p>Nutrition tracking appears after this account is connected to a client.</p></div></aside>}
-        <section className="nutrition-main-panel">
-          {selected ? (
-            <>
-              <div className="section-heading nutrition-client-heading"><div><p className="eyebrow">Nutrition for</p><h2>{selected.name}</h2></div><Link className="secondary-button" href={`/clients/${selected.clientId}?${query}`}>Client profile</Link></div>
-              <NutritionPanel tenantId={tenantId} clientId={selected.clientId} initial={nutrition ?? emptyNutrition} loadError={!nutrition} />
-            </>
-          ) : <AccessFallback tenantId={tenantId} eyebrow="Nutrition" title="Select a client to start tracking" message="Choose a client from the list to log food, fetch calories, and review today’s macro totals." primaryHref="/clients" primaryLabel="Open clients" embedded />}
-        </section>
-      </div>
+      {selected ? <>
+        {!hasRole(principal, 'Client') && <Link className="journal-profile" href={`/clients/${selected.clientId}?${query}`}>
+          {clientPage.total > 1 ? 'View client profile' : selected.name + ' · View profile'}
+        </Link>}
+        <NutritionPanel key={selected.clientId} tenantId={tenantId} clientId={selected.clientId} initial={nutrition ?? emptyNutrition} loadError={!nutrition} />
+      </> : <AccessFallback tenantId={tenantId} title="No client selected" message="Choose a client from your roster to start logging meals." primaryHref="/clients" primaryLabel="Open clients" />}
     </main>
   );
 }

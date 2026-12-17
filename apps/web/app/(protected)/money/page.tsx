@@ -5,8 +5,6 @@ import { MoneyWorkspace } from './workspace';
 import { requireFeature, requireTenantContext } from '@/lib/authorization';
 import { AccessFallback } from '../access-fallback';
 
-const inr = new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', maximumFractionDigits: 0 });
-const amountOf = (value: string) => Number(value) || 0;
 const checkoutMode = process.env.PAYMENT_GATEWAY_MODE === 'mock'
   ? 'mock'
   : process.env.RAZORPAY_KEY_ID && process.env.RAZORPAY_KEY_SECRET
@@ -20,22 +18,9 @@ export default async function MoneyPage({ searchParams }: { searchParams: { tena
   await requireFeature(session.user.id, tenantId, ['OwnerAdmin', 'Coach']);
   try {
     const data = await getMoneyWorkspaceForUser(prisma, tenantId, session.user.id, searchParams.month);
-    const confirmedTotal = data.payments.filter((payment) => payment.status === 'confirmed' && payment.confirmedAt && payment.confirmedAt >= data.reportingPeriod.start && payment.confirmedAt < data.reportingPeriod.end).reduce((total, payment) => total + amountOf(payment.amount), 0);
     return (
       <main className="dashboard-page money-page">
         <NetworkNav tenantId={tenantId} />
-        <header className="money-hero">
-          <div>
-            <p className="eyebrow">Money</p>
-            <h1>Money</h1>
-            <p>A focused monthly view of every collection, review, and plan due.</p>
-          </div>
-          <div className="money-hero-card" aria-label={`${inr.format(confirmedTotal)} confirmed in ${data.reportingPeriod.label}`}>
-            <span>Confirmed · {data.reportingPeriod.label}</span>
-            <strong>{inr.format(confirmedTotal)}</strong>
-            <small>{data.payments.length} record{data.payments.length === 1 ? '' : 's'} in this month</small>
-          </div>
-        </header>
         <MoneyWorkspace tenantId={tenantId} initial={data} checkoutMode={checkoutMode} />
       </main>
     );

@@ -1,3 +1,4 @@
+import { Brand, Icon } from '../../design';
 import { auth } from '@/auth';
 import Link from 'next/link';
 import { signOutFromDashboard } from './actions';
@@ -28,14 +29,6 @@ export default async function DashboardPage({ searchParams }: { searchParams: { 
   return (
     <main className="dashboard-page">
       <NetworkNav tenantId={tenantId} />
-      <header className="dashboard-header">
-        <div>
-          <p className="eyebrow">Overview</p>
-          <h1>Overview</h1>
-          <p className="muted">The decisions and business health signals that matter today.</p>
-        </div>
-        <div className="dashboard-header-actions"><Link className="secondary-button" href={`/dashboard/exceptions?tenantId=${encodeURIComponent(tenantId)}`}>Review exceptions</Link></div>
-      </header>
       {session?.user?.id && isTenantOwner(principal) ? <OwnerContent tenantId={tenantId} userId={session.user.id} earningsRange={parseEarningsRange(searchParams.earningsFrom, searchParams.earningsTo)} /> : (
         <AccessFallback
           tenantId={tenantId}
@@ -50,7 +43,20 @@ export default async function DashboardPage({ searchParams }: { searchParams: { 
 }
 
 function WorkspacePicker({ workspaces }: { workspaces: Awaited<ReturnType<typeof listActiveWorkspacesForUser>> }) {
-  return <main className="dashboard-page"><header className="dashboard-header"><div><p className="eyebrow">FitCrew</p><h1>Choose a workspace</h1><p className="muted">Select the organization you want to work in.</p></div></header><section className="surface"><div className="data-list">{workspaces.map((workspace) => <Link className="data-row" href={`/dashboard?tenantId=${encodeURIComponent(workspace.tenantId)}`} key={workspace.tenantId}><div><h2>{workspace.tenantName}</h2><p className="muted">{workspace.roles.join(', ')}</p></div></Link>)}</div></section></main>;
+  return <main className="dashboard-page workspace-picker">
+    <Brand />
+    <header className="page-title"><h1>Choose a workspace</h1></header>
+    <section className="surface">
+      {workspaces.map(workspace => <Link className="summary-row" href={`/dashboard?tenantId=${encodeURIComponent(workspace.tenantId)}`} key={workspace.tenantId}>
+        <span className="symbol blue"><Icon name="building" /></span>
+        <strong>{workspace.tenantName}<small>{workspace.roles.map(role =>
+          role === 'OrgAdmin' ? 'Organization admin' : role === 'OwnerAdmin' ? 'Owner' : role
+        ).join(', ')}</small></strong>
+        <Icon name="right" size={17} />
+      </Link>)}
+    </section>
+    <form action={signOutFromDashboard}><button className="secondary-button" type="submit">Sign out</button></form>
+  </main>;
 }
 
 function NoWorkspace() {
