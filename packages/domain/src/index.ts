@@ -286,3 +286,6 @@ function assertPlainDate(value: string, label: string): void {
     throw new DomainError(`${label} must be a real calendar date.`);
   }
 }
+
+export { normalizeFoodBarcode, nutritionDayKey, nutritionForPortion, validConsumedAmount } from './packaged-nutrition.js';
+export type { LabelNutrients, NutritionPortion, PackagedFood } from './packaged-nutrition.js';

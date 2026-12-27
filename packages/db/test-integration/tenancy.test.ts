@@ -1,16 +1,18 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { randomUUID } from 'node:crypto';
+import { createHmac, randomUUID } from 'node:crypto';
 import { Prisma, PrismaClient } from '@prisma/client';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { accessGateForPrincipal, assignCoachToOrganizationForUser, confirmPaymentForUser, confirmSettlementForUser, consumeInvite, createInviteForPrincipal, createOrganizationAndInviteForUser, createSettlementForUser, deletePayoutHandleForUser, downloadPayslipForUser, enrollClientForUser, getEarningsForUser, getOrgDashboardForUser, listAssignableCoachesForUser, listClientsForUser, listOrganizationsForUser, PrismaLedgerRepository, recordBaselineForUser, recordClientPaymentForUser, recordOrganizationPaymentForUser, reverseClientPaymentForUser, savePayoutHandleForUser, updatePayoutHandleForUser, updateRefundClawbackRateForUser, withTenant } from '../src/index.js';
 import { ConsoleEmailAdapter, createAccessGate, postLedgerEntry } from '@fitcrew/application';
+import { nutritionDayKey } from '@fitcrew/domain';
 import sharp from 'sharp';
 import { memberFixture } from './members.js';
 import { checkSessions } from './session-checks.js';
 import {
-  getClientForUser, getMoneyWorkspaceForUser, getPrincipalForUser, listClientPageForUser, listEvaluationsForUser,
-  listNutritionForUser, listTrainingDashboardForUser, reassignClientCoachForUser, recordNutritionForUser,
+  confirmRazorpayPaymentForUser, confirmRazorpayWebhookPayment, createRazorpayOrderForUser, getClientForUser, getMoneyWorkspaceForUser,
+  getPrincipalForUser, listClientPageForUser, listEvaluationsForUser, previewSettlementForUser,
+  listNutritionForUser, listTrainingDashboardForUser, logBarcodeMealForUser, lookupBarcodeForUser, reassignClientCoachForUser, recordNutritionForUser,
 } from '../src/index.js';
 import { MemoryPrivateBlobStorage, mintClientPhotoReadUrl, readClientPhoto, uploadClientPhoto, withdrawPhotoConsent } from '../src/media-pipeline.js';
 
@@ -198,16 +200,32 @@ describe('tenancy core RLS', () => {
     expect(evidence.audits).toBe(2);
     await expect(withTenant(appPrisma, tenantId, (tx) => tx.commissionAccrual.updateMany({ where: { paymentId: pending.id }, data: { commissionAmount: '1.00' } }))).rejects.toThrow(/snapshots are immutable/);
     await expect(confirmPaymentForUser(appPrisma, tenantId, userId, { paymentId: pending.id, utr: 'UTR999999' })).rejects.toThrow('unavailable');
+    const payoutInput = { coachPartyId: coachId, periodStart: pending.billingPeriodStart!, periodEnd: planEnd.toISOString().slice(0, 10), method: 'upi' } as const;
+    const priorPreview = await previewSettlementForUser(appPrisma, tenantId, userId, payoutInput);
     const secondPending = await recordClientPaymentForUser(appPrisma, tenantId, userId, { subscriptionId, amount: '3000.00', method: 'upi' });
     await confirmPaymentForUser(appPrisma, tenantId, userId, { paymentId: secondPending.id, utr: 'UTRSECOND123' });
-    const settlementPeriodStart = pending.billingPeriodStart; const settlementPeriodEnd = secondPending.billingPeriodEnd; const storage = new MemoryPrivateBlobStorage();
-    const batch = await createSettlementForUser(appPrisma, tenantId, userId, { coachPartyId: coachId, periodStart: settlementPeriodStart, periodEnd: settlementPeriodEnd, method: 'upi' });
+    const settlementPeriodStart = payoutInput.periodStart; const settlementPeriodEnd = payoutInput.periodEnd; const storage = new MemoryPrivateBlobStorage();
+    await expect(createSettlementForUser(appPrisma, tenantId, userId, { ...payoutInput, review: priorPreview.review })).rejects.toThrow(/have changed/);
+    const preview = await previewSettlementForUser(appPrisma, tenantId, userId, payoutInput);
+    expect(preview).toMatchObject({ accrualCount: 2, net: '4800.00' });
+    const batch = await createSettlementForUser(appPrisma, tenantId, userId, { ...payoutInput, review: preview.review });
     expect(batch).toMatchObject({ accrualCount: 2, totalAmount: '4800.00', status: 'draft' });
     await expect(confirmPaymentForUser(appPrisma, tenantId, userId, { paymentId: batch.payoutPaymentId, utr: 'PAYOUT123456' })).rejects.toThrow('Coach payouts must be confirmed from Earnings.');
-    const paid = await confirmSettlementForUser(appPrisma, tenantId, userId, { settlementId: batch.id, utr: 'PAYOUT123456' }, storage);
+    const payoutReference = 'PAYOUT' + userId;
+    const confirm = () => confirmSettlementForUser(appPrisma, tenantId, userId, { settlementId: batch.id, utr: payoutReference }, storage);
+    const [paid, retry] = await Promise.all([confirm(), confirm()]);
+    expect(retry).toEqual(paid);
     expect(paid.status).toBe('paid');
     const document = await downloadPayslipForUser(appPrisma, tenantId, userId, paid.payslipMediaAssetId, storage);
     expect(String.fromCharCode(...document.bytes.slice(0, 8))).toBe('%PDF-1.4');
+    const coldStorage = new MemoryPrivateBlobStorage();
+    await withTenant(appPrisma, tenantId, (tx) => tx.party.updateMany({ where: { id: coachId }, data: { displayName: 'Coach renamed after issue' } }));
+    try {
+      const recovered = await downloadPayslipForUser(appPrisma, tenantId, userId, paid.payslipMediaAssetId, coldStorage);
+      expect(recovered.bytes).toEqual(document.bytes);
+    } finally {
+      await withTenant(appPrisma, tenantId, (tx) => tx.party.updateMany({ where: { id: coachId }, data: { displayName: 'Payment Coach' } }));
+    }
     const earnings = await getEarningsForUser(appPrisma, tenantId, userId);
     expect(earnings.payables.find((row) => row.coachPartyId === coachId)).toBeUndefined();
     expect(earnings.settlements).toContainEqual(expect.objectContaining({ id: batch.id, totalAmount: '4800', status: 'paid', payslipMediaAssetId: paid.payslipMediaAssetId }));
@@ -286,7 +304,8 @@ describe('tenancy core RLS', () => {
     await confirmPaymentForUser(appPrisma, tenantId, userId, { paymentId: nextPayment.id, utr: 'NEXTCYCLE1234' });
     const nextBatch = await createSettlementForUser(appPrisma, tenantId, userId, { coachPartyId: coachId, periodStart: settlementPeriodStart, periodEnd: settlementPeriodEnd, method: 'upi' });
     expect(nextBatch).toMatchObject({ accrualCount: 2, totalAmount: '1200.00' });
-    const nextPaid = await confirmSettlementForUser(appPrisma, tenantId, userId, { settlementId: nextBatch.id, utr: 'NEXTPAYOUT123' }, storage);
+    await expect(confirmSettlementForUser(appPrisma, tenantId, userId, { settlementId: nextBatch.id, utr: payoutReference.toLowerCase() }, storage)).rejects.toThrow(/already recorded/);
+    const nextPaid = await confirmSettlementForUser(appPrisma, tenantId, userId, { settlementId: nextBatch.id, utr: 'NEXT' + userId }, storage);
     const nextPayslip = await withTenant(appPrisma, tenantId, (tx) => tx.payslip.findFirstOrThrow({ where: { settlementId: nextBatch.id } }));
     expect(nextPayslip.detail).toEqual(expect.arrayContaining([expect.objectContaining({ kind: 'correction', paymentId: refund.id, net: '-1200' })]));
     expect(nextPaid.status).toBe('paid');
@@ -300,6 +319,58 @@ describe('tenancy core RLS', () => {
     const orgEntry = await withTenant(appPrisma, tenantId, (tx) => tx.ledgerEntry.findFirst({ where: { referenceType: 'payment', referenceId: orgPending.id }, include: { lines: { include: { account: true } } } }));
     expect(orgEntry?.lines).toHaveLength(2); expect(orgEntry?.lines.map((line) => line.account.purpose)).toEqual(expect.arrayContaining(['owner_cash', 'org_agreement_receivable']));
     await expect(recordOrganizationPaymentForUser(appPrisma, tenantId, userId, { organizationId, amount: '1.00', method: 'other' })).rejects.toThrow(/already has an agreement payment/);
+  });
+
+  it('resumes the same gateway installment and reconciles concurrent checkout and webhook delivery once', async () => {
+    const fixture = await memberFixture(adminPrisma, appPrisma);
+    const { tenantId, owner, coach } = fixture;
+    const money = await getMoneyWorkspaceForUser(appPrisma, tenantId, coach);
+    const due = money.collectionsDue.find((row) => row.canCollect);
+    expect(due).toBeDefined();
+    const input = { kind: 'client' as const, subscriptionId: due!.id, amount: due!.price, installmentNumber: due!.installmentNumber };
+    const secret = 'fitcrew-integration-test-webhook';
+    vi.stubEnv('PAYMENT_GATEWAY_MODE', 'mock');
+    vi.stubEnv('RAZORPAY_WEBHOOK_SECRET', secret);
+    try {
+      await expect(createRazorpayOrderForUser(appPrisma, tenantId, coach, { ...input, amount: '1.00' })).rejects.toThrow(/installment has changed/);
+      const [orderOne, orderTwo] = await Promise.all([
+        createRazorpayOrderForUser(appPrisma, tenantId, coach, input),
+        createRazorpayOrderForUser(appPrisma, tenantId, coach, input),
+      ]);
+      expect(orderTwo.orderId).toBe(orderOne.orderId);
+      const workspace = await getMoneyWorkspaceForUser(appPrisma, tenantId, coach);
+      expect(workspace.collectionsDue.find((row) => row.id === input.subscriptionId)).toMatchObject({ paymentId: orderOne.paymentId, canCollect: true, paymentStatus: 'pending' });
+      await expect(confirmPaymentForUser(appPrisma, tenantId, owner, { paymentId: orderOne.paymentId, utr: 'MANUAL1234' })).rejects.toThrow(/verified gateway evidence/);
+      const capture = {
+        event: 'payment.captured',
+        created_at: Math.floor(Date.now() / 1000),
+        payload: { payment: { entity: {
+          id: orderOne.mockConfirmation!.razorpayPaymentId, order_id: orderOne.orderId,
+          amount: orderOne.amountMinor, currency: 'INR', status: 'captured', captured: true,
+          notes: { tenantId, paymentId: orderOne.paymentId },
+        } } },
+      };
+      const rawBody = JSON.stringify(capture);
+      const webhook = { rawBody, signature: createHmac('sha256', secret).update(rawBody).digest('hex'), eventId: 'evt_finance_capture' };
+      const [callback, delivery] = await Promise.all([
+        confirmRazorpayPaymentForUser(appPrisma, tenantId, coach, {
+          paymentId: orderOne.paymentId, razorpayOrderId: orderOne.orderId, ...orderOne.mockConfirmation!,
+        }),
+        confirmRazorpayWebhookPayment(appPrisma, webhook),
+      ]);
+      expect(callback.status).toBe('confirmed');
+      expect(delivery).toMatchObject({ status: 'confirmed' });
+      await expect(confirmRazorpayWebhookPayment(appPrisma, webhook)).resolves.toMatchObject({ duplicate: true });
+      const records = await withTenant(appPrisma, tenantId, async (tx) => ({
+        count: await tx.ledgerEntry.count({ where: { referenceType: 'payment', referenceId: orderOne.paymentId } }),
+        installmentCount: await tx.paymentRecord.count({ where: { subscriptionId: due!.id } }),
+      }));
+      expect(records.count).toBe(1);
+      expect(records.installmentCount).toBe(1);
+      await expect(createRazorpayOrderForUser(appPrisma, tenantId, coach, input)).rejects.toThrow(/installments|installment has changed/);
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it('applies tenant isolation to parties', async () => {
@@ -686,7 +757,7 @@ describe('tenancy core RLS', () => {
 
   it('allows clients to log meals in their own journal within the existing role scopes', async () => {
     const { tenantId, coach, partner, first, second, member } = await memberFixture(adminPrisma, appPrisma);
-    const input = { clientId: first, foodName: 'Oats', mealType: 'breakfast' as const, nutrition: { calories: 150 } };
+    const input = { clientId: first, foodName: 'Oats', mealType: 'breakfast' as const, nutrition: { calories: 150 }, loggedAt: nutritionDayKey() + 'T12:00:00.000Z' };
 
     const entry = await recordNutritionForUser(appPrisma, tenantId, member.id, input);
     expect((await listNutritionForUser(appPrisma, tenantId, member.id, first)).entries).toEqual([
@@ -698,6 +769,48 @@ describe('tenancy core RLS', () => {
     await expect(recordBaselineForUser(appPrisma, tenantId, member.id, {
       clientId: first, measurements: { weight: 70 }, postureNotes: '',
     })).rejects.toThrow('Forbidden');
+  });
+
+  it('logs the reviewed label once, with exact volume and client scope', async () => {
+    const { tenantId, partner, first, second, member } = await memberFixture(adminPrisma, appPrisma);
+    const barcode = '8902080000227';
+    const provider = vi.fn(async () => Response.json({ status: 'success', product: {
+      code: barcode, product_name: 'Example drink', quantity: '250 ml',
+      nutrition: { input_sets: [{
+        source: 'packaging', preparation: 'as_sold', per: '100ml', per_quantity: 100, per_unit: 'ml',
+        nutrients: {
+          'energy-kcal': { unit: 'kcal', value: 40 }, proteins: { unit: 'g', value: 1 },
+          carbohydrates: { unit: 'g', value: 8 }, fat: { unit: 'g', value: 0.5 },
+        },
+      }] },
+    } }));
+    vi.stubGlobal('fetch', provider);
+    try {
+      await expect(lookupBarcodeForUser(appPrisma, tenantId, partner, first, barcode)).rejects.toThrow('Forbidden');
+      await expect(lookupBarcodeForUser(appPrisma, tenantId, member.id, second, barcode)).rejects.toThrow('Forbidden');
+      expect(provider).not.toHaveBeenCalled();
+      const product = await lookupBarcodeForUser(appPrisma, tenantId, member.id, first, barcode);
+      const input = { entryId: randomUUID(), clientId: first, barcode, review: product.review, amount: 125,
+        unit: 'ml' as const, date: nutritionDayKey(), mealType: 'snack' as const };
+      await expect(logBarcodeMealForUser(appPrisma, otherTenantId, member.id, input)).rejects.toThrow('Forbidden');
+      await expect(logBarcodeMealForUser(appPrisma, tenantId, member.id, { ...input, unit: 'g' })).rejects.toThrow(/data changed/);
+      await expect(logBarcodeMealForUser(appPrisma, tenantId, member.id, { ...input, review: '0'.repeat(64) })).rejects.toThrow(/data changed/);
+      const [entry, duplicate] = await Promise.all([logBarcodeMealForUser(appPrisma, tenantId, member.id, input),
+        logBarcodeMealForUser(appPrisma, tenantId, member.id, input)]);
+      expect(duplicate).toEqual(entry);
+      expect(entry).toMatchObject({
+        id: input.entryId, quantityText: '125 mL', servingGrams: null, calories: 50,
+        carbGrams: 10, proteinGrams: 1.25, fatGrams: 0.63, fiberGrams: null,
+        source: 'open-food-facts', sourceId: barcode, inputSource: 'barcode',
+      });
+      expect(provider).toHaveBeenCalledTimes(1);
+      await expect(logBarcodeMealForUser(appPrisma, tenantId, member.id, { ...input, amount: 126 })).rejects.toThrow(/already used/);
+      const day = await listNutritionForUser(appPrisma, tenantId, member.id, first, input.date);
+      expect(day.entries).toEqual([entry]);
+      expect(day.totals).toMatchObject({ calories: 50, carbGrams: 10, proteinGrams: 1.25, fatGrams: 0.63 });
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it('checks progress consent again for existing photo links, blocks capture, and retries deletion without restoring access', async () => {

@@ -5,8 +5,8 @@ import { z } from 'zod';
 
 const tenantId = z.string().uuid();
 const schema = z.discriminatedUnion('kind', [
-  z.object({ kind: z.literal('client'), tenantId, subscriptionId: z.string().uuid() }),
-  z.object({ kind: z.literal('organization'), tenantId, organizationId: z.string().uuid(), amount: z.union([z.string(), z.number()]) }),
+  z.object({ kind: z.literal('client'), tenantId, subscriptionId: z.string().uuid(), installmentNumber: z.number().int().positive(), amount: z.string().regex(/^\d{1,16}(\.\d{1,2})?$/) }),
+  z.object({ kind: z.literal('organization'), tenantId, organizationId: z.string().uuid(), amount: z.union([z.string().regex(/^\d{1,16}(\.\d{1,2})?$/), z.number().positive()]) }),
 ]);
 
 export async function POST(request: Request) {

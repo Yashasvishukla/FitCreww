@@ -61,6 +61,14 @@ export async function checkSessions(admin: PrismaClient, app: PrismaClient) {
     for (const path of ['/api/clients/nutrition', '/api/clients/evaluation', '/api/training/dashboard', '/api/money']) {
       expect((await get(path, partnerSession)).status).toBe(403);
     }
+    const nutritionUrl = origin + '/api/clients/nutrition';
+    const scanParams = new URLSearchParams({ tenantId, clientId: first, barcode: '8901719134845' });
+    expect((await fetch(`${nutritionUrl}?${scanParams}`, { headers: partnerSession })).status).toBe(403);
+    const manualLog = await fetch(nutritionUrl, {
+      method: 'POST', headers: { ...memberSession, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ tenantId, clientId: first, foodName: 'Oats', mealType: 'breakfast', nutrition: { calories: 150 } }),
+    });
+    expect(manualLog.status).toBe(400);
     const detail = await get('/clients/' + first, partnerSession);
     expect(detail.status).toBe(200);
     const html = await detail.text();
@@ -68,6 +76,15 @@ export async function checkSessions(admin: PrismaClient, app: PrismaClient) {
     expect(html).not.toMatch(/totalContractValue|remainingBalance|postureNotes|3500\.00/);
 
     expect((await (await get('/api/money', coachSession)).json()).subscriptions).toHaveLength(2);
+    expect((await get('/api/settlements', partnerSession)).status).toBe(403);
+    expect((await get('/api/settlements', coachSession, randomUUID())).status).toBe(403);
+    expect(await (await get('/money', ownerSession)).text()).toContain('Collect a client payment');
+    expect(await (await get('/earnings', coachSession)).text()).toContain('Net earnings this month');
+    const crossSite = await fetch(origin + '/api/settlements', {
+      method: 'PATCH', headers: { ...ownerSession, 'Content-Type': 'application/json', 'Sec-Fetch-Site': 'cross-site' },
+      body: JSON.stringify({ tenantId }),
+    });
+    expect(crossSite.status).toBe(403);
     await admin.roleAssignment.updateMany({ where: { partyId: coachParty, scopeId: x }, data: { validTo: yesterday } });
     expect((await (await get('/api/clients', coachSession)).json()).map((c: { name: string }) => c.name)).toEqual(['Second member']);
     expect((await (await get('/api/money', coachSession)).json()).subscriptions).toHaveLength(1);

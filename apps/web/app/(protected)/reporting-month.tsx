@@ -13,6 +13,7 @@ export function ReportingMonth({ period, busy }: { period: { key: string; label:
     const month = new Date(period.key + '-01T00:00:00Z');
     month.setUTCMonth(month.getUTCMonth() + offset);
     const params = new URLSearchParams(searchParams.toString());
+    params.delete('page');
     params.set('month', offset ? month.toISOString().slice(0, 7) : current);
     router.push(pathname + '?' + params.toString());
   }
@@ -27,6 +28,6 @@ export function ReportingMonth({ period, busy }: { period: { key: string; label:
         <Icon name="right" size={19} />
       </button>
     </div>
-    {period.key !== current && <button type="button" className="month-current-button" disabled={busy} onClick={() => navigate(0)} aria-label="View current month">Today</button>}
+    {period.key !== current && <button type="button" className="month-current-button" disabled={busy} onClick={() => navigate(0)}>This month</button>}
   </div>;
 }

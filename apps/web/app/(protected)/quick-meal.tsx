@@ -1,6 +1,7 @@
 'use client';
 
 import Link from 'next/link';
+import { nutritionDayKey } from '@fitcrew/domain';
 import { useId, useRef, useState } from 'react';
 import { Icon } from '../design';
 import { MealForm } from './clients/[id]/meal-form';
@@ -9,25 +10,26 @@ export function QuickMeal({ tenantId, clientId }: { tenantId: string; clientId: 
   const dialog = useRef<HTMLDialogElement>(null);
   const titleId = useId();
   const [date, setDate] = useState('');
+  const [saving, setSaving] = useState(false);
   const journalUrl = '/nutrition?' + new URLSearchParams({ tenantId, clientId });
 
   function open() {
-    setDate(new Date().toISOString().slice(0, 10));
+    setDate(nutritionDayKey());
     dialog.current?.showModal();
-    dialog.current?.querySelector<HTMLInputElement>('[name=foodName]')?.focus();
   }
 
   return <>
-    <button className="primary-button" aria-haspopup="dialog" type="button" onClick={open}>Log a meal</button>
-    <dialog className="editor quick-meal" ref={dialog} aria-labelledby={titleId}>
+    <button className="primary-button" aria-haspopup="dialog" type="button" onClick={open}>Scan food</button>
+    <dialog className="editor quick-meal" ref={dialog} aria-labelledby={titleId} onClose={() => setDate('')}
+      onCancel={(event) => { if (saving) event.preventDefault(); }}>
       <div className="editor-heading">
-        <h2 id={titleId}>Log a meal</h2>
-        <button type="button" aria-label="Close" onClick={() => dialog.current?.close()}><Icon name="close" /></button>
+        <h2 id={titleId}>Log food</h2>
+        <button type="button" aria-label="Close" disabled={saving} onClick={() => dialog.current?.close()}><Icon name="close" /></button>
       </div>
-      <MealForm tenantId={tenantId} clientId={clientId} date={date} />
-      <Link href={journalUrl} className="text-link quick-meal-journal" onClick={() => dialog.current?.close()}>
+      {date && <MealForm tenantId={tenantId} clientId={clientId} date={date} onSavingChange={setSaving} />}
+      {!saving && <Link href={journalUrl} className="text-link quick-meal-journal" onClick={() => dialog.current?.close()}>
         Open nutrition journal<Icon name="right" size={16} />
-      </Link>
+      </Link>}
     </dialog>
   </>;
 }

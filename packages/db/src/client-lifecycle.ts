@@ -1,11 +1,12 @@
 import { effectiveAssignments, effectiveDateFilter, type Principal } from '@fitcrew/application';
-import { DomainError, Money } from '@fitcrew/domain';
-import { Prisma, PrismaClient } from '@prisma/client';
+import { DomainError, Money, normalizeFoodBarcode, nutritionDayKey, nutritionForPortion, validConsumedAmount, type NutritionPortion } from '@fitcrew/domain';
+import { Prisma, PrismaClient, type NutritionLog } from '@prisma/client';
 import { accessGateForPrincipal, currentCoach, resolvePrincipal } from './access-gate.js';
 import { prisma } from './prisma.js';
 import { withTenant } from './with-tenant.js';
 import { hasPhotoConsent } from './media-pipeline.js';
 import { hashPassword } from './password.js';
+import { BarcodeNutritionError, fetchBarcodeFood } from './barcode-catalog.js';
 
 type Tx = Prisma.TransactionClient;
 export type EnrollmentInput = { name: string; email?: string; password?: string; price: string | number; coachPartyId: string; organizationId: string | null; schedule: unknown; photoConsent: boolean; subscriptionDurationMonths: number; billingCadence?: 'upfront' | 'monthly' };
@@ -16,9 +17,16 @@ export type SatisfactionInput = { clientId: string; score: number; comment?: str
 export type NutritionInput = { clientId: string; foodName: string; mealType: 'breakfast' | 'lunch' | 'dinner' | 'snack'; inputSource?: 'text' | 'camera' | 'barcode' | 'manual'; quantityText?: string; servingGrams?: number; loggedAt?: string; notes?: string; photoAssetId?: string; nutrition?: Partial<Pick<NutritionEstimate, 'calories' | 'proteinGrams' | 'carbGrams' | 'fatGrams' | 'fiberGrams' | 'confidence'>> };
 export type ClientListEntry = { clientId: string; name: string; email: string | null; organizationId: string | null; coachPartyId: string | null; coachName?: string | null; status: string; workflowState: string | null; photoConsent?: boolean; pendingPhotoDeletion?: boolean; subscription?: { billingCadence: 'upfront' | 'monthly'; totalContractValue: string; installmentAmount: string; durationMonths: number; startDate: string; endDate: string; remainingBalance: string; remainingInstallments: number } | null; };
 export type ClientPage = { clients: ClientListEntry[]; total: number; page: number; pageSize: number };
-export type NutritionEstimateSource = 'usda-fdc' | 'fitcrew-local' | 'manual';
+export type NutritionEstimateSource = 'usda-fdc' | 'fitcrew-local' | 'manual' | 'open-food-facts';
 export type NutritionEstimate = { foodName: string; servingGrams: number; calories: number; proteinGrams: number; carbGrams: number; fatGrams: number; fiberGrams: number; confidence: number; matchedFood: string; source: NutritionEstimateSource; sourceId?: string; dataType?: string };
-export type NutritionLogEntry = NutritionEstimate & { id: string; mealType: string; inputSource: string; quantityText: string | null; loggedAt: string; notes: string | null };
+export type NutritionLogEntry = Omit<NutritionEstimate, 'servingGrams' | 'fiberGrams'> & {
+  id: string; mealType: string; inputSource: string; quantityText: string | null; loggedAt: string; notes: string | null;
+  servingGrams: number | null; fiberGrams: number | null;
+};
+export type BarcodeMealInput = {
+  entryId: string; clientId: string; barcode: string; review: string; amount: number;
+  unit: NutritionPortion['unit']; date: string; mealType: NutritionInput['mealType'];
+};
 export type NutritionDaySummary = { date: string; totals: { calories: number; proteinGrams: number; carbGrams: number; fatGrams: number; fiberGrams: number }; byMeal: Record<string, { calories: number; count: number }>; entries: NutritionLogEntry[] };
 export type NutritionCalendarDay = { date: string; calories: number; count: number };
 
@@ -234,6 +242,7 @@ export async function recordSatisfactionForUser(client: PrismaClient, tenantId: 
 }
 
 export async function recordNutritionForUser(client: PrismaClient, tenantId: string, userId: string, input: NutritionInput) {
+  if (input.inputSource === 'barcode') throw new ClientLifecycleError('Look up the barcode before logging this product.');
   return withTenant(client as never, tenantId, async (tx: Tx) => {
     const { principal, clientRecord } = await requireClientProgressAccess(tx, tenantId, userId, input.clientId, 'nutrition', 'create');
     const foodName = input.foodName.trim();
@@ -259,14 +268,75 @@ export async function recordNutritionForUser(client: PrismaClient, tenantId: str
   });
 }
 
-export async function listNutritionForUser(client: PrismaClient, tenantId: string, userId: string, clientId: string, date = plainToday()): Promise<NutritionDaySummary> {
+export async function lookupBarcodeForUser(client: PrismaClient, tenantId: string, userId: string, clientId: string, barcode: string) {
+  await withTenant(client as never, tenantId, (tx: Tx) => requireClientProgressAccess(tx, tenantId, userId, clientId, 'nutrition', 'create'));
+  return fetchBarcodeFood(barcode);
+}
+
+export async function logBarcodeMealForUser(client: PrismaClient, tenantId: string, userId: string, input: BarcodeMealInput) {
+  const code = normalizeFoodBarcode(input.barcode);
+  if (!code) throw new BarcodeNutritionError('invalid');
+  if (!validConsumedAmount(input.amount)) throw new BarcodeNutritionError('portion');
+  const date = parsePlainDate(input.date);
+  if (input.date > nutritionDayKey()) throw new ClientLifecycleError('Choose today or an earlier day.');
+  const prior = await withTenant(client as never, tenantId, async (tx: Tx) => {
+    const { principal } = await requireClientProgressAccess(tx, tenantId, userId, input.clientId, 'nutrition', 'create');
+    const row = await tx.nutritionLog.findFirst({ where: { id: input.entryId } });
+    return row ? confirmedBarcodeEntry(row, principal.partyId, input, code) : null;
+  });
+  if (prior) return prior;
+
+  const product = await fetchBarcodeFood(code);
+  if (product.review !== input.review || product.reference.unit !== input.unit) throw new BarcodeNutritionError('changed');
+  const nutrients = nutritionForPortion(product, input.amount);
+  if (!nutrients) throw new BarcodeNutritionError('portion');
+  date.setUTCHours(12);
+
+  return withTenant(client as never, tenantId, async (tx: Tx) => {
+    const { principal, clientRecord } = await requireClientProgressAccess(tx, tenantId, userId, input.clientId, 'nutrition', 'create');
+    await tx.nutritionLog.createMany({
+      data: {
+        id: input.entryId, tenantId, clientId: clientRecord.id, capturedByPartyId: principal.partyId,
+        inputSource: 'barcode', mealType: input.mealType, foodName: product.name, loggedAt: date,
+        servingGrams: input.unit === 'g' && Number.isInteger(input.amount) ? input.amount : null,
+        quantityText: `${input.amount} ${input.unit === 'ml' ? 'mL' : input.unit === 'serving' && input.amount !== 1 ? 'servings' : input.unit}`,
+        calories: nutrients.calories, proteinGrams: nutrients.proteinGrams.toFixed(2),
+        carbGrams: nutrients.carbGrams.toFixed(2), fatGrams: nutrients.fatGrams.toFixed(2),
+        fiberGrams: nutrients.fiberGrams?.toFixed(2) ?? null,
+        metadata: {
+          source: 'open-food-facts', sourceId: product.barcode, brand: product.brand,
+          review: input.review, portion: { amount: input.amount, unit: input.unit },
+          reference: product.reference, labelNutrients: product.nutrients,
+        },
+      },
+      skipDuplicates: true,
+    });
+    const row = await tx.nutritionLog.findFirst({ where: { id: input.entryId } });
+    if (!row) throw new BarcodeNutritionError('conflict');
+    return confirmedBarcodeEntry(row, principal.partyId, input, code);
+  });
+}
+
+function confirmedBarcodeEntry(row: NutritionLog, partyId: string, input: BarcodeMealInput, code: string) {
+  const metadata = nutritionMetadata(row.metadata);
+  const portion = nutritionMetadata(metadata.portion ?? null);
+  if (row.clientId !== input.clientId || row.capturedByPartyId !== partyId || row.inputSource !== 'barcode' ||
+      row.mealType !== input.mealType || row.loggedAt.toISOString().slice(0, 10) !== input.date ||
+      String(metadata.sourceId).padStart(14, '0') !== code.padStart(14, '0') || metadata.review !== input.review ||
+      portion.amount !== input.amount || portion.unit !== input.unit) {
+    throw new BarcodeNutritionError('conflict');
+  }
+  return toNutritionEntry(row);
+}
+
+export async function listNutritionForUser(client: PrismaClient, tenantId: string, userId: string, clientId: string, date = nutritionDayKey()): Promise<NutritionDaySummary> {
   return withTenant(client as never, tenantId, async (tx: Tx) => {
     const { clientRecord } = await requireClientProgressAccess(tx, tenantId, userId, clientId, 'nutrition', 'read');
     const start = parsePlainDate(date);
     const end = new Date(start.getTime() + 86400000);
     const rows = await tx.nutritionLog.findMany({ where: { tenantId, clientId: clientRecord.id, loggedAt: { gte: start, lt: end } }, orderBy: { loggedAt: 'desc' } });
     const entries = rows.map(toNutritionEntry);
-    const totals = entries.reduce((sum, entry) => ({ calories: sum.calories + entry.calories, proteinGrams: sum.proteinGrams + entry.proteinGrams, carbGrams: sum.carbGrams + entry.carbGrams, fatGrams: sum.fatGrams + entry.fatGrams, fiberGrams: sum.fiberGrams + entry.fiberGrams }), { calories: 0, proteinGrams: 0, carbGrams: 0, fatGrams: 0, fiberGrams: 0 });
+    const totals = entries.reduce((sum, entry) => ({ calories: sum.calories + entry.calories, proteinGrams: sum.proteinGrams + entry.proteinGrams, carbGrams: sum.carbGrams + entry.carbGrams, fatGrams: sum.fatGrams + entry.fatGrams, fiberGrams: sum.fiberGrams + (entry.fiberGrams ?? 0) }), { calories: 0, proteinGrams: 0, carbGrams: 0, fatGrams: 0, fiberGrams: 0 });
     const byMeal = entries.reduce<Record<string, { calories: number; count: number }>>((mealSummary, entry) => {
       const current = mealSummary[entry.mealType] ?? { calories: 0, count: 0 };
       mealSummary[entry.mealType] = { calories: current.calories + entry.calories, count: current.count + 1 };
@@ -424,13 +494,32 @@ function parseServingGrams(value?: string): number | null { const match = value?
 function normalizeInt(value: unknown, fallback: number, label: string): number { if (value === undefined || value === null) return fallback; const parsed = Number(value); if (!Number.isInteger(parsed) || parsed < 0 || parsed > 20_000) throw new ClientLifecycleError(`${label} must be a non-negative whole number.`); return parsed; }
 function normalizeMacro(value: unknown, fallback: number, label: string): number { if (value === undefined || value === null) return fallback; const parsed = Number(value); if (!Number.isFinite(parsed) || parsed < 0 || parsed > 5_000) throw new ClientLifecycleError(`${label} must be a non-negative number.`); return roundMacro(parsed); }
 function normalizeConfidence(value: unknown): number { const parsed = Number(value); if (!Number.isFinite(parsed) || parsed < 0 || parsed > 1) throw new ClientLifecycleError('Nutrition confidence must be between 0 and 1.'); return roundMacro(parsed); }
-function toNutritionEntry(row: { id: string; foodName: string; servingGrams: number | null; calories: number; proteinGrams: Prisma.Decimal | null; carbGrams: Prisma.Decimal | null; fatGrams: Prisma.Decimal | null; fiberGrams: Prisma.Decimal | null; confidence: Prisma.Decimal; mealType: string; inputSource: string; quantityText: string | null; loggedAt: Date; notes: string | null; metadata: Prisma.JsonValue }): NutritionLogEntry { const metadata = row.metadata && typeof row.metadata === 'object' && !Array.isArray(row.metadata) ? row.metadata as Record<string, unknown> : {}; return { id: row.id, foodName: row.foodName, servingGrams: row.servingGrams ?? 100, calories: row.calories, proteinGrams: Number(row.proteinGrams ?? 0), carbGrams: Number(row.carbGrams ?? 0), fatGrams: Number(row.fatGrams ?? 0), fiberGrams: Number(row.fiberGrams ?? 0), confidence: Number(row.confidence), matchedFood: String(metadata.matchedFood ?? row.foodName), source: parseNutritionSource(metadata.source), sourceId: typeof metadata.sourceId === 'string' ? metadata.sourceId : undefined, dataType: typeof metadata.dataType === 'string' ? metadata.dataType : undefined, mealType: row.mealType, inputSource: row.inputSource, quantityText: row.quantityText, loggedAt: row.loggedAt.toISOString(), notes: row.notes }; }
-function parseNutritionSource(value: unknown): NutritionEstimateSource { return value === 'usda-fdc' || value === 'manual' || value === 'fitcrew-local' ? value : 'fitcrew-local'; }
+function nutritionMetadata(value: Prisma.JsonValue): Prisma.JsonObject {
+  return value && typeof value === 'object' && !Array.isArray(value) ? value : {};
+}
+
+function toNutritionEntry(row: NutritionLog): NutritionLogEntry {
+  const metadata = nutritionMetadata(row.metadata);
+  const source = parseNutritionSource(metadata.source);
+  return {
+    id: row.id, foodName: row.foodName, mealType: row.mealType, inputSource: row.inputSource,
+    quantityText: row.quantityText, loggedAt: row.loggedAt.toISOString(), notes: row.notes,
+    servingGrams: row.servingGrams ?? (source === 'open-food-facts' ? null : 100), calories: row.calories,
+    proteinGrams: Number(row.proteinGrams ?? 0), carbGrams: Number(row.carbGrams ?? 0), fatGrams: Number(row.fatGrams ?? 0),
+    fiberGrams: row.fiberGrams === null && source === 'open-food-facts' ? null : Number(row.fiberGrams ?? 0),
+    confidence: Number(row.confidence), matchedFood: String(metadata.matchedFood ?? row.foodName), source,
+    sourceId: typeof metadata.sourceId === 'string' ? metadata.sourceId : undefined,
+    dataType: typeof metadata.dataType === 'string' ? metadata.dataType : undefined,
+  };
+}
+
+function parseNutritionSource(value: unknown): NutritionEstimateSource {
+  return value === 'usda-fdc' || value === 'manual' || value === 'fitcrew-local' || value === 'open-food-facts' ? value : 'fitcrew-local';
+}
 function summarizeNutritionDays(rows: { loggedAt: Date; calories: number }[]): NutritionCalendarDay[] { const daily = new Map<string, NutritionCalendarDay>(); for (const row of rows) { const date = row.loggedAt.toISOString().slice(0, 10); const current = daily.get(date) ?? { date, calories: 0, count: 0 }; current.calories += row.calories; current.count += 1; daily.set(date, current); } return [...daily.values()].sort((a, b) => a.date.localeCompare(b.date)); }
-function parsePlainDate(value: string): Date { if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) throw new ClientLifecycleError('Nutrition date is invalid.'); const date = new Date(`${value}T00:00:00.000Z`); if (Number.isNaN(date.getTime())) throw new ClientLifecycleError('Nutrition date is invalid.'); return date; }
-function plainToday(): string { return today().toISOString().slice(0, 10); }
+function parsePlainDate(value: string): Date { if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) throw new ClientLifecycleError('Nutrition date is invalid.'); const date = new Date(`${value}T00:00:00.000Z`); if (Number.isNaN(date.getTime()) || date.toISOString().slice(0, 10) !== value) throw new ClientLifecycleError('Nutrition date is invalid.'); return date; }
 function roundMacro(value: number): number { return Math.round(value * 10) / 10; }
-function roundTotals<T extends Record<string, number>>(totals: T): T { return Object.fromEntries(Object.entries(totals).map(([key, value]) => [key, roundMacro(value)])) as T; }
+function roundTotals<T extends Record<string, number>>(totals: T): T { return Object.fromEntries(Object.entries(totals).map(([key, value]) => [key, Number(value.toFixed(2))])) as T; }
 export function cleanClientLifecycleError(error: unknown): string {
   if (error instanceof ClientLifecycleError) return error.message;
   if (error instanceof DomainError) return error.message;

@@ -1,5 +1,6 @@
 'use client';
 import { useEffect, useMemo, useState } from 'react';
+import { nutritionDayKey } from '@fitcrew/domain';
 import { MealForm } from './meal-form';
 import type { NutritionCalendarDay, NutritionDaySummary } from '@fitcrew/db';
 
@@ -18,7 +19,7 @@ export function NutritionPanel({ tenantId, clientId, initial, loadError = false 
   const meals = useMemo(() => ['breakfast', 'lunch', 'dinner', 'snack'] as const, []);
 
   // History is a stable recent-week reference, not a moving window around an old day.
-  const dates = useMemo(() => recentDates(todayString()), []);
+  const dates = useMemo(() => recentDates(nutritionDayKey()), []);
 
   // Next.js preserves this client component across search-param navigation.
   // Reset all client-scoped state before loading the newly selected client's data.
@@ -31,7 +32,7 @@ export function NutritionPanel({ tenantId, clientId, initial, loadError = false 
   }, [clientId, initial]);
 
   async function loadDay(date: string) {
-    if (pending || !date || date > todayString()) return;
+    if (pending || !date || date > nutritionDayKey()) return;
     setPending(true);
     setDayError('');
     try {
@@ -119,7 +120,7 @@ export function NutritionPanel({ tenantId, clientId, initial, loadError = false 
     syncDayAcrossHistory(next);
   }
 
-  const isToday = summary.date === todayString();
+  const isToday = summary.date === nutritionDayKey();
   return (
     <div className="nutrition-panel">
       {loadError ? (
@@ -143,7 +144,7 @@ export function NutritionPanel({ tenantId, clientId, initial, loadError = false 
               aria-label="Choose date"
               type="date"
               value={summary.date}
-              max={todayString()}
+              max={nutritionDayKey()}
               disabled={pending}
               onChange={(event) => loadDay(event.target.value)}
             />
@@ -158,7 +159,7 @@ export function NutritionPanel({ tenantId, clientId, initial, loadError = false 
             ›
           </button>
           {!isToday && (
-            <button className="nutrition-today-button" type="button" onClick={() => loadDay(todayString())}>
+            <button className="nutrition-today-button" type="button" onClick={() => loadDay(nutritionDayKey())}>
               Today
             </button>
           )}
@@ -187,13 +188,14 @@ export function NutritionPanel({ tenantId, clientId, initial, loadError = false 
       <section className="nutrition-section">
         <div className="nutrition-section-heading">
           <div>
-            <h3>Log a meal</h3>
+            <h3>Log food</h3>
           </div>
           <span className="nutrition-item-count">
             {summary.entries.length} {summary.entries.length === 1 ? 'item' : 'items'} logged
           </span>
         </div>
         <MealForm
+          key={summary.date}
           tenantId={tenantId}
           clientId={clientId}
           date={summary.date}
@@ -226,8 +228,11 @@ export function NutritionPanel({ tenantId, clientId, initial, loadError = false 
                 <div>
                   <h3>{entry.foodName}</h3>
                   <p className="muted">
-                    {entry.mealType} · {entry.servingGrams}g · P {entry.proteinGrams}g / C {entry.carbGrams}g / F{' '}
-                    {entry.fatGrams}g
+                    {entry.mealType} · {entry.source === 'open-food-facts' ? entry.quantityText : `${entry.servingGrams} g`}
+                  </p>
+                  <p className="muted">
+                    P {entry.proteinGrams} g · C {entry.carbGrams} g · F {entry.fatGrams} g
+                    {entry.source === 'open-food-facts' && entry.fiberGrams !== null ? ` · Fibre ${entry.fiberGrams} g` : ''}
                   </p>
                 </div>
                 <strong>
@@ -248,7 +253,7 @@ export function NutritionPanel({ tenantId, clientId, initial, loadError = false 
           </div>
           <div className="nutrition-history-actions">
             {!isToday ? (
-              <button className="nutrition-today-button" type="button" onClick={() => loadDay(todayString())}>
+              <button className="nutrition-today-button" type="button" onClick={() => loadDay(nutritionDayKey())}>
                 Today
               </button>
             ) : null}
@@ -285,7 +290,7 @@ export function NutritionPanel({ tenantId, clientId, initial, loadError = false 
                     type="button"
                     onClick={() => loadDay(day.date)}
                   >
-                    <span>{day.date === todayString() ? 'Today' : shortDate(day.date)}</span>
+                    <span>{day.date === nutritionDayKey() ? 'Today' : shortDate(day.date)}</span>
                     <strong>{day.calories}</strong>
                     <small>
                       kcal · {day.count} {day.count === 1 ? 'item' : 'items'}
@@ -310,12 +315,9 @@ export function NutritionPanel({ tenantId, clientId, initial, loadError = false 
   );
 }
 
-function todayString() {
-  return new Date().toISOString().slice(0, 10);
-}
 function shiftDate(date: string, amount: number) {
-  const next = new Date(`${date}T12:00:00`);
-  next.setDate(next.getDate() + amount);
+  const next = new Date(`${date}T12:00:00Z`);
+  next.setUTCDate(next.getUTCDate() + amount);
   return next.toISOString().slice(0, 10);
 }
 function recentDates(end: string) {
@@ -363,14 +365,14 @@ function NutritionCalendar({
           ‹
         </button>
         <strong>{new Intl.DateTimeFormat('en-IN', { month: 'long', year: 'numeric' }).format(first)}</strong>
-        <button className="nutrition-today-button" type="button" onClick={() => onMonthChange(todayString().slice(0, 7))}>
+        <button className="nutrition-today-button" type="button" onClick={() => onMonthChange(nutritionDayKey().slice(0, 7))}>
           This month
         </button>
         <button
           className="date-step"
           type="button"
           aria-label="Next month"
-          disabled={month >= todayString().slice(0, 7)}
+          disabled={month >= nutritionDayKey().slice(0, 7)}
           onClick={() => onMonthChange(shiftMonth(month, 1))}
         >
           ›
@@ -389,13 +391,13 @@ function NutritionCalendar({
           const day = index + 1;
           const date = `${month}-${String(day).padStart(2, '0')}`;
           const record = byDate.get(date);
-          const isToday = date === todayString();
+          const isToday = date === nutritionDayKey();
           return (
             <button
               className={`nutrition-calendar-day${date === selectedDate ? ' is-selected' : ''}${isToday ? ' is-today' : ''}`}
               key={date}
               type="button"
-              disabled={date > todayString()}
+              disabled={date > nutritionDayKey()}
               aria-pressed={date === selectedDate}
               onClick={() => onSelect(date)}
             >

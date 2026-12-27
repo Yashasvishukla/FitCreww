@@ -63,11 +63,14 @@ export async function uploadPaymentProof(client: PrismaClient, tenantId: string,
   if (!TYPES.has(input.contentType) || input.bytes.byteLength === 0 || input.bytes.byteLength > MAX_PHOTO_BYTES) throw new MediaPipelineError('Proof must be JPEG, PNG, or WebP and no larger than 10 MB.');
   return withTenant(client as never, tenantId, async (tx: Prisma.TransactionClient) => {
     const principal = await resolvePrincipal(tx, tenantId, userId);
-    const payment = principal && await tx.paymentRecord.findFirst({ where: { id: input.paymentId, status: 'pending' }, include: { subscription: { include: { client: { include: { currentCoachAssignment: true } } } } } });
+    const payment = principal && await tx.paymentRecord.findFirst({
+      where: { id: input.paymentId, status: 'pending', method: { not: 'razorpay' }, gatewayProvider: null },
+      select: { id: true },
+    });
     const isOwner = principal && effectiveAssignments(principal).some((assignment) => assignment.role === 'OwnerAdmin' && assignment.scopeType === 'tenant');
     if (!principal || !payment || !isOwner) throw new MediaPipelineError('Payment proof upload is not permitted.');
     const { default: sharp } = await import('sharp');
-    const sanitized = await sharp(input.bytes).rotate().removeAlpha().jpeg({ quality: 90 }).toBuffer();
+    const sanitized = await sharp(input.bytes, { limitInputPixels: 24_000_000 }).rotate().removeAlpha().jpeg({ quality: 90 }).toBuffer();
     const blobKey = `${tenantId}/payment-proofs/${payment.id}/${randomUUID()}.jpg`;
     await storage.putPrivate(blobKey, sanitized, 'image/jpeg');
     try { const asset = await tx.mediaAsset.create({ data: { tenantId, clientId: null, blobKey, contentType: 'image/jpeg', byteSize: sanitized.byteLength, sha256: createHash('sha256').update(sanitized).digest('hex') } }); return { mediaAssetId: asset.id }; }
