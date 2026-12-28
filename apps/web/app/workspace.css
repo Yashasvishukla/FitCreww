@@ -8,7 +8,10 @@
   --gutter: clamp(20px, 4.5vw, 76px);
   --bar: 70px;
   --safe-top: env(safe-area-inset-top, 0px);
-  --side: max(var(--gutter), env(safe-area-inset-left), env(safe-area-inset-right));
+  --safe-bottom: env(safe-area-inset-bottom, 0px);
+  --safe-inline: max(env(safe-area-inset-left, 0px), env(safe-area-inset-right, 0px));
+  --tabs-height: 66px;
+  --side: max(var(--gutter), var(--safe-inline));
   --content: 1216px;
 }
 html, body { background: var(--canvas); overflow-x: clip; }
@@ -72,7 +75,7 @@ input:focus-visible, select:focus-visible, textarea:focus-visible { outline: 2px
 .entry-help summary::-webkit-details-marker { display: none; }
 .entry-help p { margin: 0; line-height: 1.5; color: var(--color-text-secondary); }
 @media (max-width: 780px) {
-  .entry { display: flex; flex-direction: column; padding: calc(26px + var(--safe-top)) clamp(22px, 7vw, 48px) calc(26px + env(safe-area-inset-bottom)); align-items: center; }
+  .entry { display: flex; flex-direction: column; padding: calc(26px + var(--safe-top)) max(clamp(22px, 7vw, 48px), var(--safe-inline)) calc(26px + var(--safe-bottom)); align-items: center; }
   .entry > .brand, .entry-content, .entry-photo { width: min(100%, 440px); margin: 0; }
   .entry > .brand { font-size: 24px; align-self: center; }
   .entry-photo { order: 1; height: clamp(124px, 23svh, 225px); margin: 24px 0 30px; border-radius: 19px; }
@@ -161,7 +164,7 @@ body:has(dialog[open]) { overflow: hidden; }
 .nav-sheet {
   width: min(100%, 500px);
   max-width: 100%;
-  max-height: 85dvh;
+  max-height: min(85dvh, calc(100dvh - var(--safe-top) - 12px));
   padding: 0;
   margin: auto auto 0;
   border-radius: 24px 24px 0 0;
@@ -169,9 +172,10 @@ body:has(dialog[open]) { overflow: hidden; }
   box-shadow: 0 -18px 55px rgb(20 33 56 / 13%);
 }
 .nav-sheet::backdrop { background: rgb(16 22 38 / 36%); backdrop-filter: blur(2px); }
-.nav-sheet-content { padding: 0 16px calc(18px + env(safe-area-inset-bottom)); }
+.nav-sheet-content { padding: 0 max(16px, var(--safe-inline)) calc(18px + var(--safe-bottom)); }
 .sheet-heading {
   position: sticky;
+  z-index: 1;
   top: 0;
   display: flex;
   align-items: center;
@@ -217,17 +221,17 @@ body:has(dialog[open]) { overflow: hidden; }
 .phone-tabs { display: none; }
 @media (max-width: 1060px) {
   :root[data-theme='light'] { --bar: 60px; }
-  html { scroll-padding-bottom: calc(85px + env(safe-area-inset-bottom)); }
+  html:has(.phone-tabs) { scroll-padding-bottom: calc(var(--tabs-height) + var(--safe-bottom) + 16px); }
   .desktop-links { display: none; }
   .brand { font-size: 22px; }
   .account-trigger .initials { width: 34px; height: 34px; }
-  .dashboard-page { padding-bottom: calc(96px + env(safe-area-inset-bottom)); }
+  .dashboard-page:has(.phone-tabs) { padding-bottom: calc(var(--tabs-height) + var(--safe-bottom) + 24px); }
   .phone-tabs {
     display: flex;
     position: fixed;
     z-index: 20;
     inset: auto 0 0;
-    padding: 5px max(6px, 50% - 330px, env(safe-area-inset-left), env(safe-area-inset-right)) calc(6px + env(safe-area-inset-bottom));
+    padding: 5px max(6px, 50% - 330px, var(--safe-inline)) calc(6px + var(--safe-bottom));
     border-top: 1px solid var(--line);
     background: rgb(255 255 255 / 96%);
     backdrop-filter: blur(18px);
@@ -255,6 +259,17 @@ body:has(dialog[open]) { overflow: hidden; }
   .phone-tabs a[aria-current], .phone-tabs .current { color: var(--color-accent); font-weight: 650; }
   .phone-tabs :is(a[aria-current], .current) .nav-icon { background: #e7f1ff; }
   .phone-tabs :is(a, button):focus-visible { outline-offset: -2px; }
+}
+
+@media (max-width: 1060px) and (max-height: 500px) and (orientation: landscape) {
+  :root[data-theme='light'] { --bar: 48px; --tabs-height: 56px; }
+  .phone-tabs :is(a, button) {
+    display: flex;
+    justify-content: center;
+    gap: 4px;
+    min-height: 44px;
+  }
+  .phone-tabs .nav-icon { width: 28px; }
 }
 
 /* Shared content hierarchy */
@@ -453,7 +468,7 @@ body:has(dialog[open]) { overflow: hidden; }
   .roster-log-detail { display: none; }
 }
 @media (max-width: 700px) {
-  .editor, .clients-page .editor { width: 100%; max-width: 100%; border-radius: 24px 24px 0 0; margin: auto auto 0; padding: 0 18px calc(24px + env(safe-area-inset-bottom)); }
+  .editor, .clients-page .editor { width: 100%; max-width: 100%; border-radius: 24px 24px 0 0; margin: auto auto 0; padding: 0 max(18px, var(--safe-inline)) calc(24px + var(--safe-bottom)); }
   .editor .training-day-options { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .editor .billing-cadence-option span { min-height: 112px; }
   .editor .client-enrollment-basics { grid-template-columns: 1fr; }
@@ -503,7 +518,15 @@ body:has(dialog[open]) { overflow: hidden; }
 .nutrition-page .nutrition-summary strong { font-size: 29px; letter-spacing: -.035em; }
 .nutrition-page .date-step { width: 44px; height: 44px; }
 .nutrition-page .nutrition-day-toolbar input { min-height: 44px; }
-.nutrition-page .nutrition-history { align-self: start; }
+.nutrition-page .nutrition-history { align-self: start; min-width: 0; }
+.nutrition-page .nutrition-history-list {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 7rem), 1fr));
+  margin: 0;
+  padding: 4px;
+  overflow: visible;
+}
+.nutrition-page .nutrition-history-day { min-width: 0; min-height: 68px; padding: 10px; }
+.nutrition-page .nutrition-history-day strong { font-variant-numeric: tabular-nums; }
 @media (min-width: 980px) {
   .nutrition-panel { grid-template-columns: minmax(0, .9fr) minmax(0, 1.1fr); align-items: start; }
   .nutrition-day-card, .nutrition-load-note { grid-column: 1 / -1; }
@@ -726,7 +749,7 @@ body:has(dialog[open]) { overflow: hidden; }
   .exercise-progress-value strong, .exercise-progress-value small { display: inline; }
   .exercise-progress-value strong { margin-right: 4px; }
   .training-page .training-history-row { gap: 6px; font-size: 12px; letter-spacing: 0; }
-  .picker-dialog { padding-bottom: env(safe-area-inset-bottom); }
+  .picker-dialog { padding: 0 var(--safe-inline) var(--safe-bottom); }
 }
 
 /* Journal */
@@ -738,7 +761,7 @@ body:has(dialog[open]) { overflow: hidden; }
 @media (max-width: 800px) {
   .nutrition-page .nutrition-calorie-total { display: flex; align-items: baseline; gap: 6px; }
   .nutrition-page .nutrition-calorie-total span { margin-right: auto; font-size: 16px; }
-  .nutrition-page .nutrition-calendar-toolbar { grid-template-columns: 44px minmax(0,1fr) 44px; }
+  .nutrition-page .nutrition-calendar-toolbar { display: grid; grid-template-columns: 44px minmax(0,1fr) 44px; }
 }
 
 .training-page .training-tabs button { min-width: 44px; min-height: 44px; }
@@ -763,9 +786,14 @@ body:has(dialog[open]) { overflow: hidden; }
   .client-progress-page .client-consent-note { padding-block: 10px; }
 }
 @media (max-width: 380px) {
-  .nutrition-page .nutrition-calendar-grid, .nutrition-page .nutrition-calendar-weekdays { margin-inline: calc((100% - 100vw + 12px) / 2); }
-  .nutrition-page .nutrition-history:has(.nutrition-calendar) { margin-inline: calc(4px - var(--gutter)); }
-  .training-page .training-review:has(.workout-calendar)[open] { margin-inline: calc(4px - var(--gutter)); }
+  .nutrition-page .nutrition-history:has(.nutrition-calendar) {
+    margin-inline: calc(max(6px, var(--safe-inline)) - var(--side));
+    padding-inline: 0;
+    border: 0;
+  }
+  .nutrition-page .nutrition-history:has(.nutrition-calendar) > .nutrition-section-heading,
+  .nutrition-page .nutrition-calendar :is(.nutrition-calendar-toolbar, .nutrition-history-hint) { margin-inline: 12px; }
+  .training-page .training-review:has(.workout-calendar)[open] { margin-inline: calc(max(6px, var(--safe-inline)) - var(--side)); }
   .training-page .global-workout-history { padding-inline: 0; }
   .directory-panel .organization-identity { gap: 8px; }
   .directory-panel .organization-identity h3 { overflow-wrap: anywhere; white-space: normal; }
@@ -785,6 +813,7 @@ body:has(dialog[open]) { overflow: hidden; }
 /* Payments and earnings */
 .finance-hub { display: grid; gap: 18px; width: min(100%, 880px); margin-inline: auto; padding-top: 10px; }
 .finance-hub .page-title { margin: 0; flex-wrap: wrap; }
+.finance-hub .money-period-controls { flex-wrap: wrap; }
 .finance-hub .month-switcher { min-height: 44px; padding: 0 3px; background: #fff; box-shadow: none; }
 .finance-hub .month-switcher-button { width: 44px; height: 44px; }
 .finance-hub .month-switcher-button:first-child svg { transform: rotate(180deg); }
@@ -852,7 +881,7 @@ body:has(dialog[open]) { overflow: hidden; }
 
 @media (max-width: 560px) {
   .finance-hub { gap: 14px; }
-  .finance-hub .money-period-controls { width: 100%; flex-wrap: wrap; }
+  .finance-hub .money-period-controls { width: 100%; }
   .finance-hub .month-switcher { flex: 1; justify-content: space-between; }
   .finance-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .finance-toolbar { grid-template-columns: minmax(0, 1fr) minmax(95px, auto) max-content; }

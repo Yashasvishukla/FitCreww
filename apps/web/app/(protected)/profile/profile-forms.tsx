@@ -1,6 +1,7 @@
 'use client';
 
-import { useMemo, useState } from 'react';
+import { PendingButton } from '../../loading-ui';
+import { useMemo, useRef, useState } from 'react';
 
 type Organization = { id: string; name: string; status: string };
 type Profile = {
@@ -20,7 +21,8 @@ function initials(name: string) {
 
 export function ProfileForms({ tenantId, profile }: { tenantId: string; profile: Profile }) {
   const [status, setStatus] = useState('');
-  const [pending, setPending] = useState(false);
+  const [pending, setPending] = useState<'PATCH' | 'POST' | null>(null);
+  const submitting = useRef(false);
   const [organizationQuery, setOrganizationQuery] = useState('');
   const [organizationPage, setOrganizationPage] = useState(1);
 
@@ -33,11 +35,24 @@ export function ProfileForms({ tenantId, profile }: { tenantId: string; profile:
   const currentPage = Math.min(organizationPage, pageCount);
   const visibleOrganizations = filteredOrganizations.slice((currentPage - 1) * PAGE_SIZE, currentPage * PAGE_SIZE);
 
-  async function submit(url: string, method: string, body: unknown) {
-    setPending(true); setStatus('');
-    const response = await fetch(url, { method, headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
-    const result = await response.json();
-    setPending(false); setStatus(response.ok ? 'Saved successfully.' : (result.error ?? 'Could not save changes.'));
+  async function submit(url: string, method: 'PATCH' | 'POST', body: unknown) {
+    if (submitting.current) return;
+    submitting.current = true;
+    setPending(method);
+    setStatus('');
+    try {
+      const response = await fetch(url, {
+        method, headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
+        signal: AbortSignal.timeout(15_000),
+      });
+      const result = await response.json();
+      setStatus(response.ok ? 'Saved successfully.' : (result.error ?? 'Could not save changes.'));
+    } catch {
+      setStatus('Could not confirm the update. Check your connection and reload before trying again.');
+    } finally {
+      setPending(null);
+      submitting.current = false;
+    }
   }
 
   return <div className="page-grid">
@@ -47,17 +62,21 @@ export function ProfileForms({ tenantId, profile }: { tenantId: string; profile:
         <label><span>Name</span><input name="name" defaultValue={profile.user.name ?? profile.user.username} required maxLength={120} /></label>
         <label><span>Email</span><input value={profile.user.email} readOnly /></label>
 
-        <button className="primary-button" disabled={pending}>Save profile</button>
+        <PendingButton className="primary-button" disabled={pending !== null} pending={pending === 'PATCH'} pendingLabel="Saving profile…">
+          Save profile
+        </PendingButton>
       </form>
       <details className="workspace-fold profile-security-heading">
         <summary>Change password</summary>
       <form className="auth-form" onSubmit={(e) => { e.preventDefault(); const d = new FormData(e.currentTarget); void submit('/api/profile', 'POST', { currentPassword: d.get('currentPassword'), newPassword: d.get('newPassword') }); }}>
         <label><span>Current password</span><input name="currentPassword" type="password" required autoComplete="current-password" /></label>
         <label><span>New password (12 or more characters)</span><input name="newPassword" type="password" required minLength={12} autoComplete="new-password" /></label>
-        <button className="secondary-button" disabled={pending}>Change password</button>
+        <PendingButton className="secondary-button" disabled={pending !== null} pending={pending === 'POST'} pendingLabel="Changing password…">
+          Change password
+        </PendingButton>
       </form>
       </details>
-      {status ? <p className="form-status" role="status">{status}</p> : null}
+      <p className="form-status operation-status" role="status">{status}</p>
     </section>
 
     <section className="surface profile-info-surface">
