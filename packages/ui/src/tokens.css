@@ -2,14 +2,14 @@
 :root {
   --font-family: -apple-system, BlinkMacSystemFont, "SF Pro", "Segoe UI", Roboto, "Helvetica Neue", sans-serif;
 
-  /* Dynamic-type scale: 34/28/22/20/17/15/13, weights 400 & 600 only */
-  --font-size-xl: 34px;
-  --font-size-lg: 28px;
-  --font-size-md: 22px;
-  --font-size-sm: 20px;
-  --font-size-body: 17px;
-  --font-size-caption: 15px;
-  --font-size-footnote: 13px;
+  /* Web type scale. Relative units respect the browser’s text setting. */
+  --font-size-xl: 1.875rem;
+  --font-size-lg: 1.625rem;
+  --font-size-md: 1.125rem;
+  --font-size-sm: 1rem;
+  --font-size-body: .9375rem;
+  --font-size-caption: .875rem;
+  --font-size-footnote: .8125rem;
   --font-weight-regular: 400;
   --font-weight-semibold: 600;
 

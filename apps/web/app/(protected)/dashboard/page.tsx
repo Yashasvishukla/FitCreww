@@ -1,3 +1,5 @@
+import { Suspense } from 'react';
+import { PageLoading } from '../../page-loading';
 import { Brand, Icon } from '../../design';
 import { auth } from '@/auth';
 import Link from 'next/link';
@@ -29,7 +31,11 @@ export default async function DashboardPage({ searchParams }: { searchParams: { 
   return (
     <main className="dashboard-page">
       <NetworkNav tenantId={tenantId} />
-      {session?.user?.id && isTenantOwner(principal) ? <OwnerContent tenantId={tenantId} userId={session.user.id} earningsRange={parseEarningsRange(searchParams.earningsFrom, searchParams.earningsTo)} /> : (
+      {session?.user?.id && isTenantOwner(principal) ? (
+        <Suspense fallback={<PageLoading page="dashboard" inline />}>
+          <OwnerContent tenantId={tenantId} userId={session.user.id} earningsRange={parseEarningsRange(searchParams.earningsFrom, searchParams.earningsTo)} />
+        </Suspense>
+      ) : (
         <AccessFallback
           tenantId={tenantId}
           title="This workspace is not available"

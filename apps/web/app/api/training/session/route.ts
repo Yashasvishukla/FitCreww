@@ -9,7 +9,12 @@ const schema = z.object({
   sessionDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
   startTime: z.string().regex(/^([01][0-9]|2[0-3]):[0-5][0-9]$/),
   endTime: z.string().regex(/^([01][0-9]|2[0-3]):[0-5][0-9]$/).optional().nullable(),
-  exercises: z.array(z.object({ name: z.string().trim().min(1).max(120), sets: z.string().trim().max(40).optional(), reps: z.string().trim().max(40).optional() })).min(1).max(12),
+  exercises: z.array(z.object({
+    name: z.string().trim().min(1).max(120),
+    sets: z.string().trim().max(40).optional(),
+    // Up to 30 weight × reps pairs, matching the workout draft.
+    reps: z.string().trim().max(400).optional(),
+  })).min(1).max(30),
   notes: z.string().max(2000).optional(),
 });
 

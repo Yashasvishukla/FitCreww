@@ -5,7 +5,7 @@ import { TrainingWorkspace } from './training-workspace';
 import { requireFeature, requireTenantContext } from '@/lib/authorization';
 import { AccessFallback } from '../access-fallback';
 
-export default async function TrainingPage({ searchParams }: { searchParams: { tenantId?: string; clientId?: string; log?: string } }) {
+export default async function TrainingPage({ searchParams }: { searchParams: { tenantId?: string; clientId?: string; log?: string; view?: string } }) {
   const session = await auth();
   if (!session?.user?.id) return null;
   const tenantId = requireTenantContext(searchParams.tenantId);
@@ -17,8 +17,9 @@ export default async function TrainingPage({ searchParams }: { searchParams: { t
   } catch {
     loadError = true;
   }
-  const openLogger = searchParams.log === '1' && !!searchParams.clientId;
-  const logClientUnavailable = openLogger && !dashboard?.clients.some((client) => client.clientId === searchParams.clientId);
+  const openLogger = searchParams.log === '1';
+  const initialView = openLogger ? 'log' : searchParams.view === 'history' ? 'history' : 'progress';
+  const logClientUnavailable = openLogger && !!searchParams.clientId && !dashboard?.clients.some((client) => client.clientId === searchParams.clientId);
   return (
     <main className="dashboard-page training-page">
       <NetworkNav tenantId={tenantId} />
@@ -41,7 +42,8 @@ export default async function TrainingPage({ searchParams }: { searchParams: { t
           primaryLabel="Open clients"
         />
       ) : <TrainingWorkspace
-        key={JSON.stringify([tenantId, searchParams.clientId, openLogger])}
+        key={JSON.stringify([tenantId, searchParams.clientId, initialView])}
+        initialView={initialView}
         initialClientId={searchParams.clientId}
         openLogger={openLogger}
         tenantId={tenantId}
