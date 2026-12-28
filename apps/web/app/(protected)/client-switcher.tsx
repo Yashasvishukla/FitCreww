@@ -1,14 +1,16 @@
 'use client';
 
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, useTransition } from 'react';
 import { useRouter } from 'next/navigation';
 import type { ClientListEntry, ClientPage } from '@fitcrew/db';
+import { ActivityIndicator, LoadingStatus } from '../loading-ui';
 import { Icon, Initials } from '../design';
 
 type Props = { tenantId: string; selected: ClientListEntry; initial: ClientPage };
 
 export function ClientSwitcher({ tenantId, selected, initial }: Props) {
   const router = useRouter();
+  const [switching, startTransition] = useTransition();
   const dialog = useRef<HTMLDialogElement>(null);
   const [query, setQuery] = useState('');
   const [page, setPage] = useState(1);
@@ -44,16 +46,17 @@ export function ClientSwitcher({ tenantId, selected, initial }: Props) {
   function choose(client: ClientListEntry) {
     dialog.current?.close();
     if (client.clientId !== selected.clientId) {
-      router.push('/nutrition?' + new URLSearchParams({ tenantId, clientId: client.clientId }));
+      startTransition(() => router.push('/nutrition?' + new URLSearchParams({ tenantId, clientId: client.clientId })));
     }
   }
   const totalPages = Math.max(1, Math.ceil(results.total / results.pageSize));
 
   return <>
-    <button className="switch-client" aria-haspopup="dialog" type="button"
+    <button className="switch-client" aria-haspopup="dialog" type="button" disabled={switching}
       onClick={() => { dialog.current?.showModal(); dialog.current?.querySelector('input')?.focus(); }}>
-      <Initials name={selected.name} /><span>{selected.name}</span><Icon name="down" size={17} />
+      <Initials name={selected.name} /><span>{selected.name}</span>{switching ? <ActivityIndicator /> : <Icon name="down" size={17} />}
     </button>
+    <LoadingStatus className="sr-only">{switching ? 'Loading client journal…' : null}</LoadingStatus>
     <dialog className="editor client-options" ref={dialog} aria-labelledby="switch-title">
       <div className="editor-heading">
         <h2 id="switch-title">Choose client</h2>
@@ -63,11 +66,12 @@ export function ClientSwitcher({ tenantId, selected, initial }: Props) {
         <span className="sr-only">Search clients</span>
         <input type="search" value={query} onChange={event => { setQuery(event.target.value); setPage(1); }} placeholder="Search by name" />
       </label>
+      <LoadingStatus className="choice-search-status">{loading ? 'Searching…' : null}</LoadingStatus>
       <div className="choice-list" aria-live="polite" aria-busy={loading}>
-        {loading ? <p>Searching…</p> : failed ? <p>Couldn’t load clients. Try another search.</p> :
-          !results.clients.length ? <p>No matching clients.</p> :
+        {failed ? <p>Couldn’t load clients. Try another search.</p> :
+          !results.clients.length ? (loading ? null : <p>No matching clients.</p>) :
           results.clients.map(client => <button type="button" key={client.clientId}
-            aria-current={client.clientId === selected.clientId} onClick={() => choose(client)}>
+            aria-current={client.clientId === selected.clientId} disabled={loading} onClick={() => choose(client)}>
             <Initials name={client.name} />{client.name}
             {client.clientId === selected.clientId && <Icon name="check" />}
           </button>)}

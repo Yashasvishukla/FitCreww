@@ -1,5 +1,7 @@
 'use client';
 
+import { PendingButton } from '../../loading-ui';
+
 import { useEffect, useState, type FormEvent } from 'react';
 import Link from 'next/link';
 import type { getMoneyWorkspaceForUser } from '@fitcrew/db';
@@ -149,10 +151,8 @@ export function MoneyWorkspace({ tenantId, initial, checkoutMode }: { tenantId: 
           </dl>
           {!selected.canCollect && <p className="muted">{selected.paymentStatus === 'pending'
             ? 'This payment is awaiting manual reconciliation.' : 'Check earlier installments or choose the month when collection opens.'}</p>}
-          {selected.canCollect && <button className="primary-button" disabled={finance.busy || checkoutMode === 'unavailable' || verifying?.key === 'client' || (collected !== null && collected === selected.paymentId)}>
-            {finance.action === 'client' ? 'Processing…' : selected.paymentStatus === 'pending'
-              ? `Resume ${rupees(selected.price)} checkout` : `Continue to Razorpay · ${rupees(selected.price)}`}
-          </button>}
+          {selected.canCollect && <PendingButton className="primary-button" disabled={finance.busy || checkoutMode === 'unavailable' || verifying?.key === 'client' || (collected !== null && collected === selected.paymentId)} pending={finance.action === 'client'} pendingLabel="Processing…">{selected.paymentStatus === 'pending'
+              ? `Resume ${rupees(selected.price)} checkout` : `Continue to Razorpay · ${rupees(selected.price)}`}</PendingButton>}
         </>}
       </form> : <p className="muted">{initial.collectionsDue.length ? 'All installments scheduled this month are paid.' : 'No installments are scheduled for this month.'}</p>}
     </section>
@@ -160,9 +160,7 @@ export function MoneyWorkspace({ tenantId, initial, checkoutMode }: { tenantId: 
     <section className="finance-panel finance-activity" aria-labelledby="payment-activity">
       <div className="finance-section-heading">
         <h2 id="payment-activity">Payment activity</h2>
-        <button type="button" className="secondary-button" disabled={finance.busy} onClick={refresh}>
-          {finance.refreshing ? 'Refreshing…' : 'Refresh status'}
-        </button>
+        <PendingButton type="button" className="secondary-button" disabled={finance.busy} onClick={refresh} pending={finance.refreshing} pendingLabel="Refreshing…">Refresh status</PendingButton>
       </div>
       <form className="finance-toolbar" action="/money#payment-activity">
         <input type="hidden" name="tenantId" value={tenantId} />
@@ -203,7 +201,7 @@ export function MoneyWorkspace({ tenantId, initial, checkoutMode }: { tenantId: 
             <form className="finance-controls" onSubmit={(event) => updatePayment(event, payment, 'confirm')}>
               <label>Bank reference (UTR)<input name="utr" pattern={referencePattern} maxLength={64} title={referenceHint} /></label>
               <label>Or attach proof<input name="proof" type="file" accept="image/jpeg,image/png,image/webp" /></label>
-              <button className="secondary-button" disabled={finance.busy}>{finance.action === payment.id ? 'Confirming…' : 'Confirm received payment'}</button>
+              <PendingButton className="secondary-button" disabled={finance.busy} pending={finance.action === payment.id} pendingLabel="Confirming…">Confirm received payment</PendingButton>
             </form>}
           {initial.ownerAccess && payment.status === 'confirmed' && payment.purpose === 'client_subscription' &&
             <details className="finance-subsection">
@@ -218,7 +216,7 @@ export function MoneyWorkspace({ tenantId, initial, checkoutMode }: { tenantId: 
                   <input name="utr" required pattern={payment.gatewayRefund ? 'rfnd_[A-Za-z0-9]+' : referencePattern}
                     maxLength={64} title={payment.gatewayRefund ? 'Enter the ID beginning with rfnd_.' : referenceHint} />
                 </label>
-                <button className="secondary-button" disabled={finance.busy}>{finance.action === payment.id ? 'Recording…' : `Record ${rupees(payment.amount)} refund`}</button>
+                <PendingButton className="secondary-button" disabled={finance.busy} pending={finance.action === payment.id} pendingLabel="Recording…">{`Record ${rupees(payment.amount)} refund`}</PendingButton>
               </form>
             </details>}
         </FinanceRow>)}
@@ -253,9 +251,7 @@ export function MoneyWorkspace({ tenantId, initial, checkoutMode }: { tenantId: 
             </select></label>
             {organization?.payment ? <p className="muted">Pending amount {rupees(organization.payment.amount)}</p> : organization &&
               <label>Amount (INR)<input name="amount" inputMode="decimal" required pattern={'[0-9]{1,13}(\\.[0-9]{1,2})?'} placeholder="0.00" /></label>}
-            {organization && <button className="secondary-button" disabled={finance.busy || checkoutMode === 'unavailable' || verifying?.key === 'organization'}>
-              {finance.action === 'organization' ? 'Processing…' : organization.payment ? 'Resume checkout' : 'Continue to Razorpay'}
-            </button>}
+            {organization && <PendingButton className="secondary-button" disabled={finance.busy || checkoutMode === 'unavailable' || verifying?.key === 'organization'} pending={finance.action === 'organization'} pendingLabel="Processing…">{organization.payment ? 'Resume checkout' : 'Continue to Razorpay'}</PendingButton>}
           </form> : <p className="muted">No organizations are ready for collection.</p>}
         </section>
         <section>
@@ -272,7 +268,7 @@ export function MoneyWorkspace({ tenantId, initial, checkoutMode }: { tenantId: 
           }}>
             <label>Coach share reclaimed (%)<input defaultValue={initial.refundCoachClawbackRate ?? ''} type="number" name="rate" min="0" max="100" step="0.01" required /></label>
             <p className="muted">Applies when an owner records a refund.</p>
-            <button className="secondary-button" disabled={finance.busy}>{finance.action === 'policy' ? 'Saving…' : 'Save policy'}</button>
+            <PendingButton className="secondary-button" disabled={finance.busy} pending={finance.action === 'policy'} pendingLabel="Saving…">Save policy</PendingButton>
           </form>
         </section>
       </div>

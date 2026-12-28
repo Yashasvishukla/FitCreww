@@ -1,6 +1,7 @@
 'use client';
 import { useEffect, useMemo, useState } from 'react';
 import { nutritionDayKey } from '@fitcrew/domain';
+import { LoadingStatus } from '../../../loading-ui';
 import { MealForm } from './meal-form';
 import type { NutritionCalendarDay, NutritionDaySummary } from '@fitcrew/db';
 
@@ -10,12 +11,16 @@ export function NutritionPanel({ tenantId, clientId, initial, loadError = false 
   const [summary, setSummary] = useState(initial);
   const [history, setHistory] = useState<NutritionCalendarDay[]>([]);
   const [historyPending, setHistoryPending] = useState(true);
+  const [historyError, setHistoryError] = useState(false);
   const [historyView, setHistoryView] = useState<'week' | 'calendar'>('week');
   const [calendarMonth, setCalendarMonth] = useState(initial.date.slice(0, 7));
   const [calendarDays, setCalendarDays] = useState<NutritionCalendarDay[]>([]);
   const [calendarPending, setCalendarPending] = useState(false);
+  const [calendarError, setCalendarError] = useState(false);
   const [dayError, setDayError] = useState('');
-  const [pending, setPending] = useState(false);
+  const [dayPending, setDayPending] = useState(false);
+  const [mealSaving, setMealSaving] = useState(false);
+  const pending = dayPending || mealSaving;
   const meals = useMemo(() => ['breakfast', 'lunch', 'dinner', 'snack'] as const, []);
 
   // History is a stable recent-week reference, not a moving window around an old day.
@@ -33,17 +38,17 @@ export function NutritionPanel({ tenantId, clientId, initial, loadError = false 
 
   async function loadDay(date: string) {
     if (pending || !date || date > nutritionDayKey()) return;
-    setPending(true);
+    setDayPending(true);
     setDayError('');
     try {
-      const response = await fetch(`/api/clients/nutrition?tenantId=${tenantId}&clientId=${clientId}&date=${date}`);
+      const response = await fetch(`/api/clients/nutrition?tenantId=${tenantId}&clientId=${clientId}&date=${date}`, { signal: AbortSignal.timeout(12_000) });
       const next = (await response.json()) as NutritionDaySummary | { error?: string };
       if (!response.ok || !('entries' in next)) throw new Error();
       setSummary(next);
     } catch {
       setDayError('Could not load that day. Try again.');
     } finally {
-      setPending(false);
+      setDayPending(false);
     }
   }
 
@@ -66,8 +71,12 @@ export function NutritionPanel({ tenantId, clientId, initial, loadError = false 
   useEffect(() => {
     let active = true;
     setHistoryPending(true);
-    fetch(`/api/clients/nutrition?tenantId=${tenantId}&clientId=${clientId}&from=${dates[dates.length - 1]}&to=${dates[0]}`)
-      .then(async (response) => (response.ok ? ((await response.json()) as NutritionCalendarDay[]) : []))
+    setHistoryError(false);
+    fetch(`/api/clients/nutrition?tenantId=${tenantId}&clientId=${clientId}&from=${dates[dates.length - 1]}&to=${dates[0]}`, { signal: AbortSignal.timeout(12_000) })
+      .then(async (response) => {
+        if (!response.ok) throw new Error();
+        return await response.json() as NutritionCalendarDay[];
+      })
       .then((days) => {
         if (active) {
           setHistory(days);
@@ -77,6 +86,7 @@ export function NutritionPanel({ tenantId, clientId, initial, loadError = false 
       .catch(() => {
         if (active) {
           setHistory([]);
+          setHistoryError(true);
           setHistoryPending(false);
         }
       });
@@ -89,8 +99,12 @@ export function NutritionPanel({ tenantId, clientId, initial, loadError = false 
     if (historyView !== 'calendar') return;
     let active = true;
     setCalendarPending(true);
-    fetch(`/api/clients/nutrition?tenantId=${tenantId}&clientId=${clientId}&month=${calendarMonth}`)
-      .then(async (response) => (response.ok ? ((await response.json()) as NutritionCalendarDay[]) : []))
+    setCalendarError(false);
+    fetch(`/api/clients/nutrition?tenantId=${tenantId}&clientId=${clientId}&month=${calendarMonth}`, { signal: AbortSignal.timeout(12_000) })
+      .then(async (response) => {
+        if (!response.ok) throw new Error();
+        return await response.json() as NutritionCalendarDay[];
+      })
       .then((days) => {
         if (active) {
           setCalendarDays(days);
@@ -100,6 +114,7 @@ export function NutritionPanel({ tenantId, clientId, initial, loadError = false 
       .catch(() => {
         if (active) {
           setCalendarDays([]);
+          setCalendarError(true);
           setCalendarPending(false);
         }
       });
@@ -113,7 +128,7 @@ export function NutritionPanel({ tenantId, clientId, initial, loadError = false 
   }, [summary.date]);
 
   async function refreshDay(date: string) {
-    const response = await fetch(`/api/clients/nutrition?tenantId=${tenantId}&clientId=${clientId}&date=${date}`);
+    const response = await fetch(`/api/clients/nutrition?tenantId=${tenantId}&clientId=${clientId}&date=${date}`, { signal: AbortSignal.timeout(12_000) });
     const next = (await response.json()) as NutritionDaySummary | { error?: string };
     if (!response.ok || !('entries' in next)) throw new Error();
     setSummary(next);
@@ -159,13 +174,14 @@ export function NutritionPanel({ tenantId, clientId, initial, loadError = false 
             ›
           </button>
           {!isToday && (
-            <button className="nutrition-today-button" type="button" onClick={() => loadDay(nutritionDayKey())}>
+            <button className="nutrition-today-button" type="button" disabled={pending} onClick={() => loadDay(nutritionDayKey())}>
               Today
             </button>
           )}
         </div>
+        <LoadingStatus className="nutrition-history-hint">{dayPending ? 'Loading food log…' : null}</LoadingStatus>
         {dayError && <p className="form-error" role="status">{dayError}</p>}
-        <div className="nutrition-summary">
+        <div className="nutrition-summary" aria-busy={dayPending}>
           <div className="nutrition-calorie-total">
             <span>{isToday ? 'Today' : shortDate(summary.date)}</span>
             <strong>{summary.totals.calories}</strong>
@@ -200,7 +216,7 @@ export function NutritionPanel({ tenantId, clientId, initial, loadError = false 
           clientId={clientId}
           date={summary.date}
           busy={pending}
-          onSavingChange={setPending}
+          onSavingChange={setMealSaving}
           onSaved={refreshDay}
         />
       </section>
@@ -279,8 +295,11 @@ export function NutritionPanel({ tenantId, clientId, initial, loadError = false 
         </div>
         {historyView === 'week' ? (
           <>
-            <p className="nutrition-history-hint">{historyPending ? 'Updating…' : 'Tap a day to review'}</p>
-            <div className="nutrition-history-list">
+            <LoadingStatus className="nutrition-history-hint">{historyPending ? 'Loading recent days…' : null}</LoadingStatus>
+            {!historyPending && <p className="nutrition-history-hint" role="status">
+              {historyError ? 'Couldn’t load recent totals. Select a day to view its log.' : 'Tap a day to review'}
+            </p>}
+            <div className="nutrition-history-list" aria-busy={historyPending}>
               {dates.map((date) => {
                 const day = history.find((item) => item.date === date) ?? { date, calories: 0, count: 0 };
                 return (
@@ -288,13 +307,13 @@ export function NutritionPanel({ tenantId, clientId, initial, loadError = false 
                     className={`nutrition-history-day${day.date === summary.date ? ' is-selected' : ''}`}
                     key={day.date}
                     type="button"
+                    disabled={pending}
+                    aria-pressed={day.date === summary.date}
                     onClick={() => loadDay(day.date)}
                   >
                     <span>{day.date === nutritionDayKey() ? 'Today' : shortDate(day.date)}</span>
-                    <strong>{day.calories}</strong>
-                    <small>
-                      kcal · {day.count} {day.count === 1 ? 'item' : 'items'}
-                    </small>
+                    <strong>{historyPending || historyError ? '—' : day.calories}</strong>
+                    <small>{historyPending || historyError ? 'kcal' : `kcal · ${day.count} ${day.count === 1 ? 'item' : 'items'}`}</small>
                   </button>
                 );
               })}
@@ -306,6 +325,8 @@ export function NutritionPanel({ tenantId, clientId, initial, loadError = false 
             days={calendarDays}
             selectedDate={summary.date}
             pending={calendarPending}
+            failed={calendarError}
+            selectionBusy={pending}
             onMonthChange={setCalendarMonth}
             onSelect={loadDay}
           />
@@ -339,6 +360,8 @@ function NutritionCalendar({
   days,
   selectedDate,
   pending,
+  failed,
+  selectionBusy,
   onMonthChange,
   onSelect,
 }: {
@@ -346,6 +369,8 @@ function NutritionCalendar({
   days: NutritionCalendarDay[];
   selectedDate: string;
   pending: boolean;
+  failed: boolean;
+  selectionBusy: boolean;
   onMonthChange: (month: string) => void;
   onSelect: (date: string) => void;
 }) {
@@ -365,9 +390,6 @@ function NutritionCalendar({
           ‹
         </button>
         <strong>{new Intl.DateTimeFormat('en-IN', { month: 'long', year: 'numeric' }).format(first)}</strong>
-        <button className="nutrition-today-button" type="button" onClick={() => onMonthChange(nutritionDayKey().slice(0, 7))}>
-          This month
-        </button>
         <button
           className="date-step"
           type="button"
@@ -377,13 +399,16 @@ function NutritionCalendar({
         >
           ›
         </button>
+        <button className="nutrition-today-button" type="button" onClick={() => onMonthChange(nutritionDayKey().slice(0, 7))}>
+          This month
+        </button>
       </div>
       <div className="nutrition-calendar-weekdays">
         {['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map((day) => (
           <span key={day}>{day}</span>
         ))}
       </div>
-      <div className="nutrition-calendar-grid">
+      <div className="nutrition-calendar-grid" aria-busy={pending}>
         {Array.from({ length: firstOffset }, (_, index) => (
           <span className="nutrition-calendar-blank" key={`blank-${index}`} />
         ))}
@@ -397,7 +422,7 @@ function NutritionCalendar({
               className={`nutrition-calendar-day${date === selectedDate ? ' is-selected' : ''}${isToday ? ' is-today' : ''}`}
               key={date}
               type="button"
-              disabled={date > nutritionDayKey()}
+              disabled={selectionBusy || date > nutritionDayKey()}
               aria-pressed={date === selectedDate}
               onClick={() => onSelect(date)}
             >
@@ -414,11 +439,10 @@ function NutritionCalendar({
           );
         })}
       </div>
-      {pending ? (
-        <p className="nutrition-history-hint">Updating calendar…</p>
-      ) : (
-        <p className="nutrition-history-hint">Tap a day to review its food log.</p>
-      )}
+      <LoadingStatus className="nutrition-history-hint">{pending ? 'Loading calendar…' : null}</LoadingStatus>
+      {!pending && <p className="nutrition-history-hint" role="status">
+        {failed ? 'Couldn’t load calendar totals. Select a day to view its log.' : 'Tap a day to review its food log.'}
+      </p>}
     </div>
   );
 }

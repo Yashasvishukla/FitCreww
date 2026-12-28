@@ -1,5 +1,7 @@
 "use client";
 
+import { ActivityIndicator, LoadingStatus } from "../../loading-ui";
+
 import { ResponsiveDetails } from "../responsive-details";
 import { Icon } from "../../design";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -102,8 +104,10 @@ export function TrainingWorkspace({ initialClientId, openLogger, tenantId, dashb
   }, [running, rest]);
   useEffect(() => {
     if (!clientId) return;
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), 12_000);
     let activeRequest = true;
-    void fetch(`/api/training/draft?tenantId=${tenantId}&clientId=${clientId}`)
+    void fetch(`/api/training/draft?tenantId=${tenantId}&clientId=${clientId}`, { signal: controller.signal })
       .then(async (response) => {
         if (!response.ok) throw new Error();
         return (await response.json()) as {
@@ -125,12 +129,15 @@ export function TrainingWorkspace({ initialClientId, openLogger, tenantId, dashb
       }).catch(() => {
         if (activeRequest) setStatus("Couldn’t load your draft. Check your connection and refresh.");
       }).finally(() => {
+        window.clearTimeout(timer);
         if (!activeRequest) return;
         startWithPicker.current = false;
         setDraftLoading(false);
       });
     return () => {
       activeRequest = false;
+      window.clearTimeout(timer);
+      controller.abort();
     };
   }, [tenantId, clientId]);
   async function switchClient(next: string) {
@@ -140,6 +147,7 @@ export function TrainingWorkspace({ initialClientId, openLogger, tenantId, dashb
     try {
       const response = await fetch(
         `/api/training/dashboard?tenantId=${tenantId}&clientId=${next}`,
+        { signal: AbortSignal.timeout(12_000) },
       );
       if (!response.ok) throw new Error();
       const data = (await response.json()) as TrainingDashboard;
@@ -418,6 +426,9 @@ export function TrainingWorkspace({ initialClientId, openLogger, tenantId, dashb
             ))}
           </select>
         </div>
+        <LoadingStatus className="training-load-status">
+          {switching ? "Switching client…" : draftLoading ? "Loading workout…" : null}
+        </LoadingStatus>
         {workout.length > 0 && <><div className="workout-progress">
           <strong>
             {completed}/{totalSets}
@@ -427,12 +438,12 @@ export function TrainingWorkspace({ initialClientId, openLogger, tenantId, dashb
         <button
           className={`fitnotes-save ${finishState}`}
           onClick={() => void handleFinish()}
-          disabled={!clientId || finishState === "saving"}
+          disabled={!clientId || switching || finishState === "saving"}
           aria-live="polite"
         >
           {finishState === "saving" ? (
             <>
-              <span className="save-spinner" aria-hidden="true" />
+              <ActivityIndicator />
               Finishing…
             </>
           ) : finishState === "saved" ? (
@@ -630,7 +641,7 @@ function EmptyBoard({ loading, open }: { loading: boolean; open: () => void }) {
     <section className="board-empty">
       <div className="empty-mark"><Icon name="dumbbell" size={34} /></div>
       <h2>Start a workout</h2>
-      <button disabled={loading} onClick={open}><Icon name="plus" size={18} />{loading ? "Loading workout…" : "Add exercise"}</button>
+      <button disabled={loading} onClick={open}><Icon name="plus" size={18} />Add exercise</button>
     </section>
   );
 }
@@ -772,7 +783,7 @@ function LogView({
       >
         {saveState === "saving" ? (
           <>
-            <span className="save-spinner" aria-hidden="true" />
+            <ActivityIndicator />
             Saving progress…
           </>
         ) : saveState === "saved" ? (
@@ -1121,7 +1132,7 @@ function Picker({
                 </select>
               </label>
               <button className="create-exercise-button" onClick={() => void createExercise()} disabled={createState === "saving"}>
-                {createState === "saving" ? <><span className="save-spinner" aria-hidden="true" /> Creating shared exercise…</> : <>
+                {createState === "saving" ? <><ActivityIndicator /> Creating shared exercise…</> : <>
                   <span><strong>Create & add exercise</strong><small>Save to shared library</small></span>
                   <b aria-hidden="true">›</b>
                 </>}

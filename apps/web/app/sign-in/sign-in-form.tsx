@@ -1,6 +1,7 @@
 'use client';
 
 import { Icon } from '../design';
+import { PendingButton } from '../loading-ui';
 import { PasswordField } from '../password-field';
 import { useFormState, useFormStatus } from 'react-dom';
 import { signInWithCredentials, type SignInState } from './actions';
@@ -11,9 +12,9 @@ function SubmitButton() {
   const { pending } = useFormStatus();
 
   return (
-    <button className="primary-button" type="submit" disabled={pending}>
-      {pending ? 'Signing in…' : <>Sign in <Icon name="arrow" /></>}
-    </button>
+    <PendingButton className="primary-button" type="submit" pending={pending} pendingLabel="Signing in…">
+      Sign in <Icon name="arrow" />
+    </PendingButton>
   );
 }
 

@@ -2,6 +2,7 @@
 
 import { normalizeFoodBarcode, nutritionForPortion, type PackagedFood } from '@fitcrew/domain';
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
+import { PendingButton } from '../../../loading-ui';
 import { BarcodeScanner, readBarcodePhoto } from './barcode-scanner';
 
 type Props = {
@@ -29,7 +30,7 @@ export function MealForm({ tenantId, clientId, date, busy, onSavingChange, onSav
   const [amount, setAmount] = useState('');
   const [meal, setMeal] = useState<Meal>(() => defaultMeal());
   const [message, setMessage] = useState<Status | null>(null);
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState<'photo' | 'lookup' | false>(false);
   const [saving, setSaving] = useState(false);
   const request = useRef<AbortController>();
   const photoInput = useRef<HTMLInputElement>(null);
@@ -62,7 +63,7 @@ export function MealForm({ tenantId, clientId, date, busy, onSavingChange, onSav
     }
     const controller = new AbortController();
     request.current = controller;
-    setLoading(true);
+    setLoading('lookup');
     setMessage(null);
     const timer = window.setTimeout(() => {
       controller.abort();
@@ -105,7 +106,7 @@ export function MealForm({ tenantId, clientId, date, busy, onSavingChange, onSav
     setMode('digits');
     setProduct(null);
     setMessage(null);
-    setLoading(true);
+    setLoading('photo');
     try {
       const barcode = await readBarcodePhoto(file);
       if (!controller.signal.aborted) await lookup(barcode);
@@ -165,7 +166,7 @@ export function MealForm({ tenantId, clientId, date, busy, onSavingChange, onSav
     }
   }
 
-  return <div className="barcode-meal" aria-busy={loading || saving}>
+  return <div className="barcode-meal">
     {message && <p className="barcode-message" data-kind={message.kind} role={message.kind === 'error' ? 'alert' : 'status'}>
       {message.text}
       {message.code === 'incomplete' && normalizeFoodBarcode(digits) &&
@@ -223,9 +224,9 @@ export function MealForm({ tenantId, clientId, date, busy, onSavingChange, onSav
       </div>
       {amount && !portion && <p className="muted">Enter a valid portion, up to two decimal places.</p>}
       <div className="barcode-actions barcode-product-footer">
-        <button className="primary-button" type="submit" disabled={!portion || busy || saving}>
-          {saving ? 'Adding food…' : 'Add to log'}
-        </button>
+        <PendingButton className="primary-button" type="submit" disabled={!portion || busy} pending={saving} pendingLabel="Adding food…">
+          Add to log
+        </PendingButton>
         <a className="barcode-credit" href={`https://world.openfoodfacts.org/product/${product.barcode}`} target="_blank" rel="noopener noreferrer">Data from Open Food Facts</a>
       </div>
     </form> : <>
@@ -238,17 +239,17 @@ export function MealForm({ tenantId, clientId, date, busy, onSavingChange, onSav
         <label>
           <span>Barcode digits</span>
           <input ref={digitsInput} name="barcode" value={digits} inputMode="numeric" autoComplete="off" maxLength={30} required
-            placeholder="Digits below the bars" onChange={(event) => { setDigits(event.target.value); setMessage(null); }} disabled={loading || busy} />
+            placeholder="Digits below the bars" onChange={(event) => { setDigits(event.target.value); setMessage(null); }} disabled={Boolean(loading) || busy} />
         </label>
-        <button className="primary-button" disabled={loading || busy}>{loading ? 'Finding product…' : 'Find product'}</button>
+        <PendingButton className="primary-button" disabled={busy} pending={Boolean(loading)} pendingLabel={loading === 'photo' ? 'Reading photo…' : 'Finding product…'}>Find product</PendingButton>
       </form>}
       <div className="barcode-actions">
         {mode === 'camera' ?
           <button type="button" className="secondary-button" onClick={() => changeMode('start')}>Stop camera</button> :
           <button type="button" className={mode === 'start' ? 'primary-button' : 'secondary-button'}
-            disabled={loading || busy} onClick={() => changeMode('camera')}>Scan barcode</button>}
-        <button type="button" className="secondary-button" disabled={loading || busy} onClick={() => photoInput.current?.click()}>Scan a photo</button>
-        {mode !== 'digits' && <button type="button" className="secondary-button" disabled={loading || busy} onClick={() => changeMode('digits')}>Enter barcode</button>}
+            disabled={Boolean(loading) || busy} onClick={() => changeMode('camera')}>Scan barcode</button>}
+        <button type="button" className="secondary-button" disabled={Boolean(loading) || busy} onClick={() => photoInput.current?.click()}>Scan a photo</button>
+        {mode !== 'digits' && <button type="button" className="secondary-button" disabled={Boolean(loading) || busy} onClick={() => changeMode('digits')}>Enter barcode</button>}
         <input ref={photoInput} hidden type="file" accept="image/*" aria-label="Choose a barcode photo"
           onChange={(event) => {
             const file = event.target.files?.[0];

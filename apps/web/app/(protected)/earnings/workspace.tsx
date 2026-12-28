@@ -1,5 +1,7 @@
 'use client';
 
+import { PendingButton } from '../../loading-ui';
+
 import { useState, type FormEvent } from 'react';
 import Link from 'next/link';
 import type { getEarningsForUser, previewSettlementForUser } from '@fitcrew/db';
@@ -79,10 +81,12 @@ export function EarningsWorkspace({ tenantId, initial, initialCoachPartyId }: {
     });
   }
 
+  const transferFeedback = finance.feedback?.key.startsWith('transfer-') ? finance.feedback : null;
+
   function recordTransfer(event: FormEvent<HTMLFormElement>, transfer: Transfer) {
     event.preventDefault();
     const form = new FormData(event.currentTarget);
-    void finance.run('transfer', async () => {
+    void finance.run('transfer-' + transfer.id, async () => {
       try {
         await financeRequest('/api/settlements', { method: 'PATCH', body: {
           tenantId, settlementId: transfer.id, utr: form.get('utr'), transferSent: form.get('sent') === 'on',
@@ -129,9 +133,7 @@ export function EarningsWorkspace({ tenantId, initial, initialCoachPartyId }: {
           </dl>
           <p className="muted">Includes {review.quote.accrualCount} {review.quote.accrualCount === 1 ? 'earning or adjustment' : 'earnings and adjustments'}. Prepare the payout before sending the transfer.</p>
           <div className="finance-actions">
-            <button className="primary-button" type="button" disabled={finance.busy} onClick={preparePayout}>
-              {finance.action === 'prepare' ? 'Preparing…' : `Prepare ${rupees(review.quote.net)} payout`}
-            </button>
+            <PendingButton className="primary-button" type="button" disabled={finance.busy} onClick={preparePayout} pending={finance.action === 'prepare'} pendingLabel="Preparing…">{`Prepare ${rupees(review.quote.net)} payout`}</PendingButton>
             <button className="secondary-button" type="button" disabled={finance.busy} onClick={() => setReview(null)}>Edit details</button>
           </div>
         </div> : <form className="finance-controls" onSubmit={reviewPayout}>
@@ -157,16 +159,16 @@ export function EarningsWorkspace({ tenantId, initial, initialCoachPartyId }: {
                 <label>Through<input name="periodEnd" type="date" defaultValue={draftValues?.periodEnd ?? selected.periodEnd ?? ''} disabled={finance.busy} /></label>
               </div>
             </details>
-            <button className="primary-button" disabled={finance.busy}>{finance.action === 'prepare' ? 'Checking earnings…' : 'Review payout'}</button>
+            <PendingButton className="primary-button" disabled={finance.busy} pending={finance.action === 'prepare'} pendingLabel="Checking earnings…">Review payout</PendingButton>
           </div>}
         </form>}
         {initialCoachPartyId && coachId === initialCoachPartyId && !selected && <p className="muted">This coach has no payout ready for the selected month.</p>}
       </> : <p className="muted">No coaches have a positive unpaid balance through this month.</p>}
     </section>}
 
-    {(drafts.length > 0 || finance.feedback?.key === 'transfer') && <section className="finance-panel" id="transfers">
+    {(drafts.length > 0 || transferFeedback) && <section className="finance-panel" id="transfers">
       <h2>{initial.owner ? 'Transfers to record' : 'Payouts in progress'}</h2>
-      <FinanceFeedback feedback={finance.feedback} name="transfer" />
+      {transferFeedback && <FinanceFeedback feedback={transferFeedback} name={transferFeedback.key} />}
       {initial.owner && drafts.length > 0 && <p className="muted">Send the transfer from your bank or payment app, then record its reference here.</p>}
       <div className="finance-list">
         {drafts.map((row) => <div id={`transfer-${row.id}`} key={row.id}>
@@ -189,7 +191,7 @@ export function EarningsWorkspace({ tenantId, initial, initialCoachPartyId }: {
                   autoComplete="off" autoCapitalize="characters" disabled={finance.busy} /></label>
                 <label className="finance-check"><input name="sent" type="checkbox" required disabled={finance.busy} />
                   I sent {rupees(row.totalAmount)} to {row.coachName}.</label>
-                <button className="primary-button" disabled={finance.busy}>{finance.action === 'transfer' ? 'Recording…' : 'Record transfer and issue payslip'}</button>
+                <PendingButton className="primary-button" disabled={finance.busy} pending={finance.action === 'transfer-' + row.id} pendingLabel="Recording…">Record transfer and issue payslip</PendingButton>
               </form>}
               {initial.owner && row.payoutStatus !== 'pending' && <p className="finance-notice">Check the existing transfer with your workspace administrator before paying again.</p>}
             </div>
