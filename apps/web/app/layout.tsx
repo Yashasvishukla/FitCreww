@@ -3,6 +3,7 @@ import '@fitcrew/ui/tokens.css';
 import './globals.css';
 import './workspace.css';
 import './overview.css';
+import './training.css';
 import './loading.css';
 
 export const viewport: Viewport = { viewportFit: 'cover' };

@@ -4,14 +4,36 @@ import { useEffect, useRef, useState } from 'react';
 import type { IScannerControls } from '@zxing/browser';
 
 async function makeReader() {
-  const [{ BrowserMultiFormatReader }, { BarcodeFormat, DecodeHintType }] = await Promise.all([
+  const [{ BrowserMultiFormatReader }, { BarcodeFormat, DecodeHintType, NotFoundException }] = await Promise.all([
     import('@zxing/browser'),
     import('@zxing/library'),
   ]);
   const hints = new Map([
     [DecodeHintType.POSSIBLE_FORMATS, [BarcodeFormat.EAN_13, BarcodeFormat.EAN_8, BarcodeFormat.UPC_A, BarcodeFormat.ITF]],
   ]);
-  return new BrowserMultiFormatReader(hints, { delayBetweenScanAttempts: 180 });
+  let rotated: HTMLCanvasElement | undefined;
+
+  class OrientationAwareReader extends BrowserMultiFormatReader {
+    override decodeFromCanvas(canvas: HTMLCanvasElement) {
+      try {
+        return super.decodeFromCanvas(canvas);
+      } catch (error) {
+        if (!(error instanceof NotFoundException)) throw error;
+        rotated ??= canvas.ownerDocument.createElement('canvas');
+        const context = rotated.getContext('2d');
+        if (!context) throw error;
+
+        // Retry sideways barcodes with the frame's width and height swapped.
+        if (rotated.width !== canvas.height) rotated.width = canvas.height;
+        if (rotated.height !== canvas.width) rotated.height = canvas.width;
+        context.setTransform(0, 1, -1, 0, rotated.width, 0);
+        context.drawImage(canvas, 0, 0);
+        return super.decodeFromCanvas(rotated);
+      }
+    }
+  }
+
+  return new OrientationAwareReader(hints, { delayBetweenScanAttempts: 180 });
 }
 
 export async function readBarcodePhoto(file: File) {
@@ -68,7 +90,7 @@ export function BarcodeScanner({ onDetected }: { onDetected: (code: string) => v
           stop();
           onDetected(result.getText());
         });
-        if (active) setStatus('Centre the barcode inside the frame.');
+        if (active) setStatus('Centre the whole barcode inside the frame.');
         else stop();
       } catch (error) {
         if (!active) return;

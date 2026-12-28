@@ -2,12 +2,18 @@
 
 import { ActivityIndicator, LoadingStatus } from "../../loading-ui";
 
-import { ResponsiveDetails } from "../responsive-details";
+import { TrainingProgress } from "./training-progress";
 import { Icon } from "../../design";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { TrainingDashboard } from "@fitcrew/db";
 
-type Props = { initialClientId?: string; openLogger: boolean; tenantId: string; dashboard: TrainingDashboard };
+type TrainingView = "progress" | "log" | "history";
+type Props = { initialClientId?: string; initialView: TrainingView; openLogger: boolean; tenantId: string; dashboard: TrainingDashboard };
+const trainingViews = [
+  { id: "progress", label: "Progress" },
+  { id: "log", label: "Workout log" },
+  { id: "history", label: "History" },
+] as const;
 type SetRow = {
   id: string;
   weight: string;
@@ -38,17 +44,15 @@ const setValidationMessage = (set: SetRow) =>
     ? "Enter a valid weight (0–1000 kg) and reps (0–999) before completing the set."
     : null;
 
-export function TrainingWorkspace({ initialClientId, openLogger, tenantId, dashboard }: Props) {
+export function TrainingWorkspace({ initialClientId, initialView, openLogger, tenantId, dashboard }: Props) {
   const [clientId, setClientId] = useState(
     dashboard.clients.find(client => client.clientId === initialClientId)?.clientId ?? dashboard.clients[0]?.clientId ?? "",
   );
   const [workspace, setWorkspace] = useState<TrainingDashboard>(dashboard);
-  const [sessions, setSessions] = useState<readonly SessionRow[]>(
-    dashboard.sessions,
-  );
   const [workout, setWorkout] = useState<WorkoutExercise[]>([]);
   const [activeId, setActiveId] = useState("");
-  const [tab, setTab] = useState<"log" | "history" | "graph">("log");
+  const [view, setView] = useState<TrainingView>(initialView);
+  const [refreshState, setRefreshState] = useState<"ready" | "loading" | "error">("ready");
   const [pickerOpen, setPickerOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [restDefault, setRestDefault] = useState(dashboard.defaultRestSeconds);
@@ -140,28 +144,41 @@ export function TrainingWorkspace({ initialClientId, openLogger, tenantId, dashb
       controller.abort();
     };
   }, [tenantId, clientId]);
+  async function loadDashboard(next: string) {
+    const query = new URLSearchParams({ tenantId, clientId: next });
+    const response = await fetch(`/api/training/dashboard?${query}`, { signal: AbortSignal.timeout(12_000) });
+    if (!response.ok) throw new Error("Could not load training");
+    return (await response.json()) as TrainingDashboard;
+  }
+  async function refreshTraining() {
+    setRefreshState("loading");
+    try {
+      setWorkspace(await loadDashboard(clientId));
+      setRefreshState("ready");
+    } catch {
+      setRefreshState("error");
+    }
+  }
+  function startWorkout() {
+    setView("log");
+    if (!workout.length) setPickerOpen(true);
+  }
   async function switchClient(next: string) {
     if (workout.length && savedWorkout.current !== workout &&
         !window.confirm("Switch clients and discard unsaved changes? Cancel to save a draft first.")) return;
     setSwitching(true);
     try {
-      const response = await fetch(
-        `/api/training/dashboard?tenantId=${tenantId}&clientId=${next}`,
-        { signal: AbortSignal.timeout(12_000) },
-      );
-      if (!response.ok) throw new Error();
-      const data = (await response.json()) as TrainingDashboard;
+      const data = await loadDashboard(next);
       setDraftLoading(true);
       setClientId(next);
       setWorkout([]);
       savedWorkout.current = [];
       setActiveId("");
-      setTab("log");
+      setRefreshState("ready");
       setRunning(false);
       setRest(restDefault);
       setStatus("");
       setWorkspace(data);
-      setSessions(data.sessions);
     } catch {
       setStatus("Couldn’t switch clients. Please try again.");
     } finally {
@@ -175,7 +192,12 @@ export function TrainingWorkspace({ initialClientId, openLogger, tenantId, dashb
       setPickerOpen(false);
       return;
     }
-    setTab("log");
+    if (workout.length >= 30) {
+      setPickerOpen(false);
+      setStatus("A workout can include up to 30 exercises.");
+      return;
+    }
+    setView("log");
     const id = `${Date.now()}-${name}`;
     setWorkout((current) => [...current, { id, name, sets: [makeSet()] }]);
     setActiveId(id);
@@ -218,12 +240,12 @@ export function TrainingWorkspace({ initialClientId, openLogger, tenantId, dashb
     );
   }
   function addSet() {
-    if (active)
-      setWorkout((current) =>
-        current.map((e) =>
-          e.id === active.id ? { ...e, sets: [...e.sets, makeSet()] } : e,
-        ),
-      );
+    if (!active || active.sets.length >= 30) return;
+    setWorkout((current) =>
+      current.map((e) =>
+        e.id === active.id ? { ...e, sets: [...e.sets, makeSet()] } : e,
+      ),
+    );
   }
   function removeSet(id: string) {
     if (active && active.sets.length > 1)
@@ -303,7 +325,7 @@ export function TrainingWorkspace({ initialClientId, openLogger, tenantId, dashb
     if (invalidExercise) {
       setInvalidSetIds(invalidSets);
       setActiveId(invalidExercise.id);
-      setTab("log");
+      setView("log");
       setStatus(
         `Complete valid kg and reps for every set in ${invalidExercise.name} before finishing.`,
       );
@@ -323,6 +345,10 @@ export function TrainingWorkspace({ initialClientId, openLogger, tenantId, dashb
         ),
       )
       .join("\n");
+    if (workoutNotes.length > 2000) {
+      setStatus("Shorten the set notes to 2,000 characters in total before finishing.");
+      return false;
+    }
     const sessionNotes = workoutNotes || "Logged from workout board";
     const now = new Date();
     try {
@@ -338,44 +364,36 @@ export function TrainingWorkspace({ initialClientId, openLogger, tenantId, dashb
           notes: sessionNotes,
         }),
       });
-      const result = (await response.json()) as { error?: string };
+      const result = (await response.json()) as { error?: string; sessionId: string };
       if (!response.ok) {
         setStatus(result.error ?? "Workout could not be saved.");
         return false;
       }
-      setSessions((current) => [
-        {
-          id: `pending-${Date.now()}`,
-          clientId,
-          clientName: activeClient.name,
-          sessionDate: now.toISOString().slice(0, 10),
-          startTime: now.toTimeString().slice(0, 5),
-          endTime: null,
-          exerciseCount: exercises.length,
-          exercises,
-          notes: sessionNotes,
-        },
+      const savedSession: SessionRow = {
+        id: result.sessionId,
+        clientId,
+        clientName: activeClient.name,
+        sessionDate: now.toISOString().slice(0, 10),
+        startTime: now.toTimeString().slice(0, 5),
+        endTime: null,
+        exerciseCount: exercises.length,
+        exercises,
+        notes: sessionNotes,
+      };
+      setWorkspace(current => ({
         ...current,
-      ]);
-      const loggedReps = workout.flatMap((exercise) => exercise.sets).reduce((sum, set) => sum + Number(set.reps), 0);
-      setWorkspace((current) => current.monthlyProgress ? {
-        ...current,
-        monthlyProgress: {
-          ...current.monthlyProgress,
-          current: {
-            ...current.monthlyProgress.current,
-            sessions: current.monthlyProgress.current.sessions + 1,
-            sets: current.monthlyProgress.current.sets + totalSets,
-            reps: current.monthlyProgress.current.reps + loggedReps,
-          },
-        },
-      } : current);
+        sessions: [savedSession, ...current.sessions].slice(0, 12),
+        clientSessions: [savedSession, ...current.clientSessions].slice(0, 12),
+      }));
       setStatus("Workout saved to client history.");
       setRunning(false);
       setRest(restDefault);
       setWorkout([]);
+      savedWorkout.current = [];
       setActiveId("");
       setInvalidSetIds([]);
+      setTouchedFields([]);
+      void refreshTraining();
       return true;
     } catch {
       setStatus(
@@ -411,64 +429,66 @@ export function TrainingWorkspace({ initialClientId, openLogger, tenantId, dashb
   }
   return (
     <div className="fitnotes-workspace">
-      <section className="fitnotes-topbar">
+      {clientId && <section className="training-toolbar" aria-label="Training controls">
         <div className="fitnotes-client">
           <label htmlFor="training-client">Client</label>
           <select
-            id="training-client" disabled={draftLoading || switching || finishState === "saving"}
+            id="training-client" disabled={draftLoading || switching || finishState === "saving" || refreshState === "loading"}
             value={clientId}
             onChange={(e) => void switchClient(e.target.value)}
           >
-            {workspace.clients.map((c) => (
-              <option key={c.clientId} value={c.clientId}>
-                {c.name}
-              </option>
+            {workspace.clients.map((client) => (
+              <option key={client.clientId} value={client.clientId}>{client.name}</option>
             ))}
           </select>
         </div>
-        <LoadingStatus className="training-load-status">
-          {switching ? "Switching client…" : draftLoading ? "Loading workout…" : null}
-        </LoadingStatus>
-        {workout.length > 0 && <><div className="workout-progress">
-          <strong>
-            {completed}/{totalSets}
-          </strong>
-          <span>sets complete</span>
-        </div>
-        <button
-          className={`fitnotes-save ${finishState}`}
-          onClick={() => void handleFinish()}
-          disabled={!clientId || switching || finishState === "saving"}
-          aria-live="polite"
-        >
-          {finishState === "saving" ? (
-            <>
-              <ActivityIndicator />
-              Finishing…
-            </>
-          ) : finishState === "saved" ? (
-            <>
-              <span className="save-check" aria-hidden="true">
-                ✓
-              </span>
-              Workout saved
-            </>
-          ) : finishState === "error" ? (
-            "Try finishing again"
-          ) : (
-            "Finish workout"
-          )}
-        </button></>}
-      </section>
+        {view === "log" && workout.length > 0 ? (
+          <div className="training-log-actions">
+            <span>{completed} of {totalSets} sets complete</span>
+            <button className="primary-button" type="button" disabled={switching || finishState === "saving" || refreshState === "loading"} onClick={() => void handleFinish()}>
+              {finishState === "saving" && <ActivityIndicator />}
+              {finishState === "saving" ? "Saving workout…" : "Finish workout"}
+            </button>
+          </div>
+        ) : view !== "log" && (
+          <button className="primary-button" type="button" disabled={switching || draftLoading} onClick={startWorkout}>
+            <Icon name={workout.length ? "arrow" : "plus"} size={17} />
+            {workout.length ? "Resume workout" : "Log workout"}
+          </button>
+        )}
+      </section>}
+      {clientId && <nav className="training-segments training-view-picker" aria-label="Training views">
+        {trainingViews.map(option => <button key={option.id} type="button" aria-pressed={view === option.id}
+          onClick={() => setView(option.id)}>{option.label}</button>)}
+      </nav>}
+      <LoadingStatus className="training-load-status">
+        {switching ? "Switching client…" : refreshState === "loading" ? "Updating training totals…" : view === "log" && draftLoading ? "Loading workout…" : null}
+      </LoadingStatus>
+      {refreshState === "error" && <div className="training-refresh">
+        <p role="status">Workout saved. Training totals could not be refreshed.</p>
+        <button className="secondary-button" type="button" onClick={() => void refreshTraining()}>Refresh totals</button>
+      </div>}
       {status ? (
         <p className="fitnotes-status" role="status">
           {status}
         </p>
       ) : null}
-      <div className={workout.length ? "fitnotes-layout" : "fitnotes-layout new-workout"}>
+      {!clientId && <section className="surface training-no-clients">
+        <h2>No clients available</h2>
+        <p className="muted">Open Clients to see your roster.</p>
+        <a className="secondary-button" href={`/clients?tenantId=${encodeURIComponent(tenantId)}`}>Open clients</a>
+      </section>}
+      {clientId && view === "progress" && workspace.monthlyProgress && (
+        <div className="training-progress-view">
+          <TrainingProgress key={clientId} progress={workspace.monthlyProgress} />
+        </div>
+      )}
+      {clientId && view === "history" && <TrainingHistory key={clientId} clientName={activeClient?.name ?? ""}
+        clientSessions={workspace.clientSessions} rosterSessions={workspace.sessions} />}
+      {clientId && view === "log" && <div className={workout.length ? "fitnotes-layout" : "fitnotes-layout new-workout"}>
         {workout.length > 0 && <aside className="exercise-rail">
           <div className="rail-title">
-            <span>WORKOUT</span>
+            <span>Exercises</span>
             <button
               className="rail-add-button" aria-label="Add exercise"
               onClick={() => setPickerOpen(true)}
@@ -480,6 +500,7 @@ export function TrainingWorkspace({ initialClientId, openLogger, tenantId, dashb
                 <button
                   className={`rail-exercise ${active?.id === e.id ? "active" : ""}`}
                   key={e.id}
+                  aria-pressed={active?.id === e.id}
                   onClick={() => setActiveId(e.id)}
                 >
                   <span className="exercise-index">{i + 1}</span>
@@ -496,64 +517,33 @@ export function TrainingWorkspace({ initialClientId, openLogger, tenantId, dashb
         </aside>}
         <section className="training-board">
           {!active ? (
-            clientId ? <EmptyBoard loading={draftLoading || switching} open={() => setPickerOpen(true)} /> : <section className="board-empty">
-              <h2>No clients yet</h2><a className="primary-button" href={`/clients?tenantId=${encodeURIComponent(tenantId)}&add=1`}>Add client</a>
-            </section>
+            <EmptyBoard loading={draftLoading || switching} open={() => setPickerOpen(true)} />
           ) : (
             <>
               <header className="exercise-header">
                 <div>
                   <h2>{active.name}</h2>
                   <span>
-                    Tap a set number to complete it and start the rest timer.
+                    Enter weight and reps, then select the set number to mark it complete.
                   </span>
                 </div>
 
               </header>
-              <nav className="training-tabs">
-                <button
-                  aria-pressed={tab === "log"}
-                  className={tab === "log" ? "selected" : ""}
-                  onClick={() => setTab("log")}
-                >
-                  Log
-                </button>
-                <button
-                  aria-pressed={tab === "history"}
-                  className={tab === "history" ? "selected" : ""}
-                  onClick={() => setTab("history")}
-                >
-                  History
-                </button>
-                <button
-                  aria-pressed={tab === "graph"}
-                  className={tab === "graph" ? "selected" : ""}
-                  onClick={() => setTab("graph")}
-                >
-                  Graph
-                </button>
-              </nav>
-              {tab === "log" && (
-                <LogView
-                  active={active}
-                  update={updateSet}
-                  touch={touchField}
-                  toggle={toggleComplete}
-                  remove={removeSet}
-                  add={addSet}
-                  save={saveDraft}
-                  invalidSetIds={invalidSetIds}
-                  touchedFields={touchedFields}
-                />
-              )}
-              {tab === "history" && <HistoryView sessions={sessions} />}
-              {tab === "graph" && (
-                <GraphView sessions={sessions} exercise={active.name} />
-              )}
+              <LogView
+                active={active}
+                update={updateSet}
+                touch={touchField}
+                toggle={toggleComplete}
+                remove={removeSet}
+                add={addSet}
+                save={saveDraft}
+                invalidSetIds={invalidSetIds}
+                touchedFields={touchedFields}
+              />
             </>
           )}
         </section>
-        {clientId && <details className="tools-rail" open={Boolean(active)}>
+        <details className="tools-rail" open={Boolean(active)}>
           <summary><Icon name="clock" />Rest timer
             <span>{running ? "Resting · " : ""}{formatRestDuration(rest)}</span>
             <Icon name="down" size={16} />
@@ -591,8 +581,8 @@ export function TrainingWorkspace({ initialClientId, openLogger, tenantId, dashb
               </button>
             </div>
           </section>
-        </details>}
-      </div>
+        </details>
+      </div>}
       {pickerOpen && (
         <Picker
           tenantId={tenantId}
@@ -605,37 +595,10 @@ export function TrainingWorkspace({ initialClientId, openLogger, tenantId, dashb
           close={() => setPickerOpen(false)}
         />
       )}
-      <details className="workspace-fold training-review">
-        <summary><Icon name="calendar" />Workout history<span>{sessions.length} {sessions.length === 1 ? "session" : "sessions"}</span></summary>
-        <GlobalWorkoutHistory key={clientId} sessions={sessions} />
-      </details>
-      {workspace.monthlyProgress && <div className="training-review">
-        <ResponsiveDetails label="Monthly progress">
-          <TrainingVolumeHistory progress={workspace.monthlyProgress} />
-          <ExerciseProgress progress={workspace.monthlyProgress} />
-        </ResponsiveDetails>
-      </div>}
     </div>
   );
 }
 
-function ExerciseProgress({ progress }: { progress: NonNullable<TrainingDashboard['monthlyProgress']> }) {
-  const displayed = progress.exercises;
-  return <section className="exercise-monthly-progress" aria-label="Exercise-by-exercise monthly progress">
-    <header><div><h2>Sets and reps by exercise</h2></div></header>
-    {displayed.length ? <div className="exercise-progress-list"><div className="exercise-progress-columns" aria-hidden="true"><span>Exercise</span>{progress.months.map((month) => <span key={month.key}>{month.label}</span>)}</div>{displayed.map((exercise) => {
-      const repDelta = exercise.current.reps - exercise.previous.reps;
-      return <article key={exercise.name}><div className="exercise-progress-name"><strong>{exercise.name}</strong><small>{repDelta > 0 ? `+${repDelta} reps vs ${progress.previous.label}` : repDelta < 0 ? `${repDelta} reps vs ${progress.previous.label}` : 'No change vs last month'}</small></div>{exercise.months.map((month, index) => <div className="exercise-progress-value" key={progress.months[index]!.key}><span className="compact-label">{progress.months[index]!.label}</span><strong>{month.reps}</strong><small>reps · {month.sets} sets</small></div>)}</article>;
-    })}</div> : <p className="exercise-progress-empty">Complete a workout to begin an exercise-by-exercise comparison.</p>}
-  </section>;
-}
-
-function TrainingVolumeHistory({ progress }: { progress: NonNullable<TrainingDashboard['monthlyProgress']> }) {
-  return <section className="training-volume-history" aria-label="Four-month training volume history">
-    <header><div><h2>Training volume</h2></div></header>
-    <div className="training-history-table"><div className="training-history-row training-history-head" aria-hidden="true"><span>Month</span><span>Sets</span><span>Reps</span><span>Sessions</span></div>{progress.months.map((month) => <div className="training-history-row" key={month.key}><strong>{month.label}</strong><span>{month.sets}</span><span>{month.reps}</span><span>{month.sessions}</span></div>)}</div>
-  </section>;
-}
 function EmptyBoard({ loading, open }: { loading: boolean; open: () => void }) {
   return (
     <section className="board-empty">
@@ -711,7 +674,8 @@ function LogView({
                   update(s.id, { weight: cleanWeight(e.target.value) });
                 }}
                 placeholder="0"
-                aria-label="Weight in kilograms"
+                aria-label={`Set ${i + 1} weight in kilograms`}
+                aria-invalid={weightInvalid || undefined}
               />
               <input
                 className={repsInvalid ? "invalid-input" : ""}
@@ -722,7 +686,8 @@ function LogView({
                   update(s.id, { reps: cleanReps(e.target.value) });
                 }}
                 placeholder="0"
-                aria-label="Repetitions"
+                aria-label={`Set ${i + 1} repetitions`}
+                aria-invalid={repsInvalid || undefined}
               />
               <button
                 className={`note-button ${s.note ? "has-note" : ""}`}
@@ -760,11 +725,11 @@ function LogView({
           </div>
         );
       })}
-      <button className="add-set" onClick={add}>
-        + Add set
+      <button className="add-set" onClick={add} disabled={active.sets.length >= 30}>
+        {active.sets.length >= 30 ? "30-set limit reached" : "+ Add set"}
       </button>
       <div className="set-footer">
-        <span>Volume updates as you log</span>
+        <span>Total load (weight × reps)</span>
         <strong>
           {active.sets
             .reduce(
@@ -912,123 +877,47 @@ function GlobalWorkoutHistory({ sessions }: { sessions: readonly SessionRow[] })
   );
 }
 
-function HistoryView({ sessions }: { sessions: readonly SessionRow[] }) {
-  const [expandedId, setExpandedId] = useState<string | null>(null);
-  return (
-    <section className="history-view">
-      <h2>Previous workouts</h2>
-      {sessions.length ? (
-        sessions.slice(0, 6).map((s) => {
-          const expanded = expandedId === s.id;
-          const hasNotes = Boolean(
-            s.notes && s.notes !== "Logged from workout board",
-          );
-          return (
-            <article className={expanded ? "expanded" : ""} key={s.id}>
-              <time>{formatDate(s.sessionDate)}</time>
-              <div>
-                <strong>{s.exerciseCount} exercises</strong>
-                <span>
-                  {s.startTime}
-                  {s.endTime ? ` – ${s.endTime}` : ""}
-                </span>
-                {expanded && (
-                  <div className="history-exercises">
-                    {s.exercises.map((exercise, index) => (
-                      <div key={`${exercise.name}-${index}`}>
-                        <strong>{exercise.name}</strong>
-                        <span>
-                          {exercise.reps || `${exercise.sets ?? "—"} sets`}
-                        </span>
-                      </div>
-                    ))}
-                  </div>
-                )}
-                {expanded &&
-                  (hasNotes ? (
-                    <p className="history-note">
-                      <svg viewBox="0 0 24 24" aria-hidden="true">
-                        <path d="M4 17.25V20h2.75L17.81 8.94l-2.75-2.75L4 17.25ZM18.63 8.12l1.25-1.25a1.5 1.5 0 0 0 0-2.12l-.63-.63a1.5 1.5 0 0 0-2.12 0l-1.25 1.25 2.75 2.75Z" />
-                      </svg>
-                      {s.notes}
-                    </p>
-                  ) : (
-                    <p className="history-empty-note">
-                      No notes were saved for this workout.
-                    </p>
-                  ))}
-              </div>
-              <button
-                onClick={() => setExpandedId(expanded ? null : s.id)}
-                aria-expanded={expanded}
-              >
-                {expanded ? "Hide" : "View"} <span aria-hidden="true">›</span>
-              </button>
-            </article>
-          );
-        })
-      ) : (
-        <p>No earlier sets logged for this exercise.</p>
-      )}
-    </section>
-  );
-}
-function GraphView({
-  sessions,
-  exercise,
-}: {
-  sessions: readonly SessionRow[];
-  exercise: string;
+function TrainingHistory({ clientName, clientSessions, rosterSessions }: {
+  clientName: string;
+  clientSessions: readonly SessionRow[];
+  rosterSessions: readonly SessionRow[];
 }) {
-  const values = sessions
-    .slice(0, 7)
-    .reverse()
-    .map((s) => s.exerciseCount);
-  const maximum = Math.max(...values, 1);
-  const points = values.map((value) => 66 - (value / maximum) * 46);
-  const path = points
-    .map(
-      (y, i) =>
-        `${i ? "L" : "M"} ${12 + i * (210 / Math.max(points.length - 1, 1))} ${y}`,
-    )
-    .join(" ");
-  return (
-    <section className="graph-view">
-      <div className="graph-heading">
-        <div>
-          <h2>Workout activity</h2>
-          <p>{exercise} · exercises logged per session</p>
+  const [showRoster, setShowRoster] = useState(false);
+  const sessions = showRoster ? rosterSessions : clientSessions;
+  return <div className="training-history-view">
+    <section className="surface training-history-card" aria-labelledby="training-history-heading">
+      <header className="training-section-heading">
+        <div><h2 id="training-history-heading">Recent workouts</h2><p className="muted">{showRoster ? "Up to 12 workouts across your roster" : `Up to 12 workouts for ${clientName}`}</p></div>
+        <div className="training-segments" role="group" aria-label="History scope">
+          <button type="button" aria-pressed={!showRoster} onClick={() => setShowRoster(false)}>Selected client</button>
+          <button type="button" aria-pressed={showRoster} onClick={() => setShowRoster(true)}>My roster</button>
         </div>
-        <select aria-label="Graph metric">
-          <option>Session activity</option>
-        </select>
-      </div>
-      <svg viewBox="0 0 240 82" role="img" aria-label="Recent workout activity">
-        <path className="gridline" d="M8 16H235M8 41H235M8 66H235" />
-        <path className="trend" d={path} />
-        {points.map((y, i) => (
-          <circle
-            key={i}
-            cx={12 + i * (210 / Math.max(points.length - 1, 1))}
-            cy={y}
-            r="3"
-          />
-        ))}
-      </svg>
-      <div className="graph-summary">
-        <strong>
-          {sessions.length
-            ? `${Math.max(...values)} exercises in the busiest session`
-            : "No session data yet"}
-        </strong>
-        <span>
-          Session activity becomes more useful as the client’s training history
-          grows.
-        </span>
-      </div>
+      </header>
+      {sessions.length ? <div className="training-exercise-list">
+        {sessions.map(session => <details className="training-exercise-row" key={session.id}>
+          <summary>
+            <span><strong>{formatHistoryDay(session.sessionDate)}</strong>
+              <small>{showRoster ? `${session.clientName} · ` : ""}{session.startTime}{session.endTime ? ` – ${session.endTime}` : ""}</small></span>
+            <span>{session.exerciseCount} {session.exerciseCount === 1 ? "exercise" : "exercises"}</span>
+            <Icon name="down" size={15} />
+          </summary>
+          <div className="training-session-detail">
+            <div className="history-exercises">{session.exercises.map((exercise, index) => <div key={`${exercise.name}-${index}`}>
+              <strong>{exercise.name}</strong>
+              <span>{[exercise.sets && `${exercise.sets} sets`, exercise.reps && (/^\d+$/.test(exercise.reps) ? `${exercise.reps} reps per set` : exercise.reps)].filter(Boolean).join(" · ")}</span>
+            </div>)}</div>
+            {session.notes && session.notes !== "Logged from workout board" && <p className="history-note">{session.notes}</p>}
+          </div>
+        </details>)}
+      </div> : <p className="training-empty-copy">No workouts logged yet.</p>}
     </section>
-  );
+    {sessions.length > 0 && <details className="workspace-fold training-review">
+      <summary><Icon name="calendar" />View calendar</summary>
+      <GlobalWorkoutHistory key={String(showRoster)} sessions={sessions} />
+    </details>}
+  </div>;
 }
+
 function Picker({
   tenantId,
   clientName,

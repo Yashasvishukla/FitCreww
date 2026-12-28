@@ -35,7 +35,7 @@ export function OwnerDashboard({ tenantId, data }: { tenantId: string; data: Das
       <div><h1>Overview</h1><time dateTime={today}><span className="overview-date-full">{date}</span><span className="overview-date-short">{shortDate}</span></time></div>
       <div className="page-actions">
         <Link className="primary-button" href={link('/clients') + '&add=1'}>Add client</Link>
-        <Link className="secondary-button" href={link('/training')}>Log session</Link>
+        <Link className="secondary-button" href={link('/training') + '&log=1'}>Log session</Link>
         <Dropdown buttonClassName="secondary-button" label="More actions" trigger={<>More <Icon name="down" size={15} /></>}>
           <Link href={link('/coaches') + '&add=1'}><Icon name="person" />Invite coach</Link>
           <Link href={link('/organizations') + '&add=1'}><Icon name="building" />Add organization</Link>
@@ -53,7 +53,7 @@ export function OwnerDashboard({ tenantId, data }: { tenantId: string; data: Das
 
       <div className="overview-row overview-priorities">
         <section className="summary-panel task-panel" aria-label="Needs attention">
-          <div className="panel-title"><h2>Needs attention</h2><Link href={review}>View all</Link></div>
+          <div className="panel-title"><h2>Needs attention</h2><Link href={review} aria-label="View all items that need attention">View all</Link></div>
           {pending.length ? pending.map(task => <Link className="task-row" key={task.id} href={review + '#' + task.id}>
             <span className={'symbol ' + task.tone}><Icon name={task.icon} /></span>
             {task.label}<strong>{task.count}</strong><Icon name="right" size={16} />
@@ -67,7 +67,7 @@ export function OwnerDashboard({ tenantId, data }: { tenantId: string; data: Das
           <section className="summary-panel">
             <div className="panel-title"><h2>Recent sessions</h2><Link href={link('/training')}>Training <Icon name="right" size={14} /></Link></div>
             {activity.recentSessions.length ? activity.recentSessions.map(session =>
-              <Link className="summary-row" key={session.id} href={link('/training') + '&clientId=' + session.clientId}>
+              <Link className="summary-row" key={session.id} href={link('/training') + '&view=history&clientId=' + session.clientId}>
                 <Initials name={session.clientName} /><strong>{session.clientName}</strong>
                 <span>{session.sessionDate === today ? 'Today' : formatDay(session.sessionDate)} · {session.startTime}</span>
                 <Icon name="right" size={16} />
@@ -86,7 +86,7 @@ export function OwnerDashboard({ tenantId, data }: { tenantId: string; data: Das
 
         <div className="overview-row team-row">
           <section className="summary-panel">
-            <div className="panel-title"><h2>Coaches</h2><Link href={link('/coaches')}>View all</Link></div>
+            <div className="panel-title"><h2>Coaches</h2><Link href={link('/coaches')} aria-label="View all coaches">View all</Link></div>
             {coaches.length ? coaches.slice(0, 4).map(coach =>
               <div className="summary-row" key={coach.coachPartyId}>
                 <Initials name={coach.name} /><strong>{coach.name}<small>{numberOf(coach.activeClients, 'client')} · {numberOf(coach.sessionsThisWeek, 'session')} this week</small></strong>
@@ -94,7 +94,7 @@ export function OwnerDashboard({ tenantId, data }: { tenantId: string; data: Das
               </div>) : <p className="blank-message">No coaches yet. <Link href={link('/coaches') + '&add=1'}>Invite a coach</Link></p>}
           </section>
           <section className="summary-panel">
-            <div className="panel-title"><h2>Organizations</h2><Link href={link('/organizations')}>View all</Link></div>
+            <div className="panel-title"><h2>Organizations</h2><Link href={link('/organizations')} aria-label="View all organizations">View all</Link></div>
             {organizations.length ? organizations.slice(0, 4).map(org =>
               <div className="summary-row" key={org.organizationId}>
                 <span className="symbol purple"><Icon name="building" /></span>

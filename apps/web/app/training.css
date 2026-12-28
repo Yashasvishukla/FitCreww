@@ -1,0 +1,173 @@
+.training-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px 20px;
+  margin-bottom: 12px;
+}
+.training-toolbar .fitnotes-client {
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: 10px;
+  width: min(100%, 24rem);
+  min-width: 0;
+}
+.training-toolbar .fitnotes-client select { background-color: white; }
+.training-toolbar .primary-button { white-space: nowrap; }
+.training-log-actions, .training-refresh {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+}
+.training-log-actions > span { color: var(--color-text-secondary); font-size: var(--font-size-footnote); }
+.training-refresh { margin-bottom: 10px; }
+.training-refresh p { margin: 0; }
+.training-page .training-load-status:not(:empty) { margin: 0 0 10px; }
+.training-page .fitnotes-status { border: 0; border-radius: 10px; margin-bottom: 12px; }
+
+.training-segments {
+  display: inline-flex;
+  max-width: 100%;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 11px;
+  background: #e9edf2;
+}
+.training-segments button {
+  min-height: 44px;
+  padding: 4px 11px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--color-text-secondary);
+  font-size: var(--font-size-footnote);
+  font-weight: 600;
+}
+.training-segments button[aria-pressed='true'] {
+  background: white;
+  color: var(--color-text);
+  box-shadow: 0 1px 3px rgb(20 32 52 / 14%);
+}
+.training-segments button:hover { color: var(--color-accent); }
+.training-view-picker { margin-bottom: 16px; }
+.training-view-picker button {
+  min-width: 6.5rem;
+  font-size: var(--font-size-caption);
+}
+
+.training-progress-view {
+  display: grid;
+  grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
+}
+.training-progress-view .surface, .training-history-card { padding: clamp(14px, 2.1vw, 24px); }
+.training-section-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  column-gap: 12px;
+  row-gap: 8px;
+}
+.training-section-heading p { margin: 4px 0 0; font-size: var(--font-size-footnote); }
+.training-section-heading .training-comparison {
+  color: var(--color-text-secondary);
+  margin: 0;
+}
+.training-metrics {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  margin: 16px 0;
+  padding: 10px 0;
+  background: var(--canvas);
+  border-radius: 12px;
+}
+.training-metrics > div { padding: 4px clamp(8px, 1.7vw, 16px); overflow-wrap: anywhere; }
+.training-metrics > div + div { border-left: 1px solid var(--line); }
+.training-metrics dt, .training-metrics small {
+  color: var(--color-text-secondary);
+  font-size: var(--font-size-footnote);
+}
+.training-metrics dd {
+  margin: 2px 0 0;
+  font-size: clamp(1.375rem, 3vw, 1.875rem);
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.1;
+  letter-spacing: -.035em;
+}
+.training-trend h3 { font-size: var(--font-size-body); }
+.training-bars { margin: 8px 0 0; padding: 0; list-style: none; }
+.training-bars button {
+  display: grid;
+  grid-template-columns: 3rem minmax(0, 1fr) minmax(3.25rem, max-content);
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 44px;
+  padding: 4px 8px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--color-text-secondary);
+  text-align: start;
+  font-size: var(--font-size-footnote);
+}
+.training-bars button:hover { background: var(--canvas); }
+.training-bars button[aria-pressed='true'] { background: #edf5ff; color: #084c9b; }
+.training-bars strong { text-align: end; font-variant-numeric: tabular-nums; }
+.training-bar-track { display: block; height: 8px; border-radius: 12px; background: #edf0f4; }
+.training-bar-track > span { display: block; height: 100%; border-radius: inherit; background: #829ec1; }
+.training-bars button[aria-pressed='true'] .training-bar-track { background: #dce9fa; }
+.training-bars button[aria-pressed='true'] .training-bar-track > span { background: var(--color-accent); }
+.training-chart-note { margin: 6px 8px 0; font-size: var(--font-size-footnote); }
+
+.training-exercise-list { margin-top: 12px; }
+.training-exercise-row { border-top: 1px solid var(--line); }
+.training-exercise-row summary {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, auto) 15px;
+  align-items: center;
+  column-gap: 12px;
+  min-height: 57px;
+  padding: 8px 4px;
+  cursor: pointer;
+  list-style: none;
+  overflow-wrap: anywhere;
+}
+.training-exercise-row summary::-webkit-details-marker { display: none; }
+.training-exercise-row summary:hover { color: var(--color-accent); }
+.training-exercise-row[open] summary > svg { transform: rotate(180deg); }
+.training-exercise-row summary > span:nth-child(2) { text-align: end; }
+.training-exercise-row summary strong { font-weight: 600; }
+.training-exercise-row summary small { display: block; color: var(--color-text-secondary); font-size: var(--font-size-footnote); }
+.training-exercise-months {
+  margin: 0 0 8px;
+  padding: 6px 10px;
+  border-radius: 10px;
+  background: var(--canvas);
+  font-size: var(--font-size-caption);
+}
+.training-exercise-months > div { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; padding-block: 5px; }
+.training-exercise-months dd { margin: 0; text-align: end; }
+.training-session-detail { padding: 0 4px 12px; }
+.training-session-detail .history-exercises { margin-top: 2px; }
+.training-session-detail .history-exercises span { text-align: end; }
+.training-empty-copy { margin: 14px 0 0; color: var(--color-text-secondary); font-size: var(--font-size-caption); }
+.training-no-clients p { margin: 8px 0 16px; }
+.training-page .set-footer { gap: 10px; }
+
+@media (max-width: 900px) {
+  .training-progress-view { grid-template-columns: minmax(0, 1fr); gap: 12px; }
+}
+@media (max-width: 550px) {
+  .training-toolbar { align-items: stretch; gap: 8px; }
+  .training-toolbar .fitnotes-client { width: 100%; }
+  .training-toolbar .primary-button { margin-left: auto; }
+  .training-view-picker { display: flex; margin-bottom: 12px; }
+  .training-view-picker button { min-width: 0; flex: 1; }
+  .training-exercise-row summary { gap: 8px; }
+}

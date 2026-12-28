@@ -1,4 +1,5 @@
 import { listEvaluationsForUser, listTrainingDashboardForUser, prisma } from '@fitcrew/db';
+import { Icon } from '../design';
 import { WithdrawPhotos } from './clients/withdraw-photos';
 import { NetworkNav } from './network-nav';
 import { QuickMeal } from './quick-meal';
@@ -23,6 +24,7 @@ export async function ClientHome({
     listEvaluationsForUser(prisma, tenantId, userId, clientId),
   ]);
   const plan = dashboard.currentPlan;
+  const [latestEvaluation, ...earlierEvaluations] = [...evaluations].reverse();
   return (
     <main className="dashboard-page client-home">
       <NetworkNav tenantId={tenantId} />
@@ -38,53 +40,53 @@ export async function ClientHome({
       )}
       <div className="client-columns">
         <section className="surface">
-          <h2>Workout plan</h2>
-          {plan ? (
-            <div className="data-list">
+          <h2 className="client-card-title"><Icon name="dumbbell" size={18} />Workout plan</h2>
+          {plan?.days.length ? (
+            <div className="client-plan">
               {plan.days.map((day) => (
-                <article className="data-row" key={day.dayNumber}>
-                  <div>
-                    <h3>Day {day.dayNumber}</h3>
+                <section className="client-plan-day" key={day.dayNumber}>
+                  <h3>Day {day.dayNumber}</h3>
+                  <ul>
                     {day.exercises.map((exercise, i) => (
-                      <p key={i}>
-                        {exercise.name}
-                        {exercise.sets && ' · ' + exercise.sets + ' sets'}
-                        {exercise.reps && ' · ' + exercise.reps + ' reps'}
-                      </p>
+                      <li key={i}>
+                        <span>{exercise.name}</span>
+                        <small>{[
+                          exercise.sets && `${exercise.sets} sets`,
+                          exercise.reps && `${exercise.reps} reps`,
+                        ].filter(Boolean).join(' · ')}</small>
+                      </li>
                     ))}
-                    {day.notes && <p className="muted">{day.notes}</p>}
-                  </div>
-                </article>
+                  </ul>
+                  {day.notes && <p className="muted">{day.notes}</p>}
+                </section>
               ))}
             </div>
           ) : (
-            <p className="muted">Your plan will appear here when your coach publishes it.</p>
+            <p className="client-card-empty muted">Your plan will appear here when your coach publishes it.</p>
           )}
         </section>
         <section className="surface">
-          <h2>Progress</h2>
-          <div className="data-list">
-            {evaluations.length ? (
-              evaluations.map((evaluation) => (
-                <article className="data-row" key={evaluation.id}>
-                  <div>
-                    <h3>
-                      {evaluation.type === 'baseline' ? 'Baseline' : 'Check-in'} · {shortDate(evaluation.evaluatedAt)}
-                    </h3>
-                    {evaluation.photosRemoved && <p>Photo removed</p>}
-                    <Measurements values={evaluation.measurements} changes={evaluation.deltas} />
+          <h2 className="client-card-title"><Icon name="clipboard" size={18} />Latest assessment</h2>
+          {latestEvaluation ? (
+            <div className="client-assessments">
+              <Assessment evaluation={latestEvaluation} />
+              {earlierEvaluations.length > 0 && (
+                <details className="workspace-fold client-assessment-history">
+                  <summary>Assessment history<span>{earlierEvaluations.length}</span></summary>
+                  <div className="data-list">
+                    {earlierEvaluations.map(evaluation => <Assessment key={evaluation.id} evaluation={evaluation} />)}
                   </div>
-                </article>
-              ))
-            ) : (
-              <p className="muted">Your first evaluation will appear here.</p>
-            )}
-          </div>
+                </details>
+              )}
+            </div>
+          ) : (
+            <p className="client-card-empty muted">Your first assessment will appear here after your coach records it.</p>
+          )}
         </section>
       </div>
       <details className="workspace-fold">
         <summary>
-          Recent sessions<span>{dashboard.sessions.length}</span>
+          <Icon name="calendar" size={18} />Recent sessions<span>{dashboard.sessions.length}</span>
         </summary>
         <div className="data-list">
           {dashboard.sessions.length ? (
@@ -117,6 +119,18 @@ const shortDate = (value: string) =>
     year: 'numeric',
     timeZone: 'UTC',
   });
+
+type Evaluation = Awaited<ReturnType<typeof listEvaluationsForUser>>[number];
+
+function Assessment({ evaluation }: { evaluation: Evaluation }) {
+  return (
+    <article className="client-assessment">
+      <h3>{evaluation.type === 'baseline' ? 'Baseline' : 'Check-in'} · {shortDate(evaluation.evaluatedAt)}</h3>
+      {evaluation.photosRemoved && <p className="muted">Photo removed</p>}
+      <Measurements values={evaluation.measurements} changes={evaluation.deltas} />
+    </article>
+  );
+}
 
 function Measurements({ values, changes }: { values: unknown; changes: unknown }) {
   if (!values || typeof values !== 'object') return null;
