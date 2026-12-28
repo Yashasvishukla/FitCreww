@@ -1,4 +1,5 @@
 import Link from 'next/link';
+import { nutritionDayKey } from '@fitcrew/domain';
 import { auth } from '@/auth';
 import {
   listAssignableCoachesForUser,
@@ -88,7 +89,7 @@ export default async function ClientIntakePage({
     /* Keep the workspace usable if history is temporarily unavailable. */
   }
   let nutrition: NutritionDaySummary = {
-    date: new Date().toISOString().slice(0, 10),
+    date: nutritionDayKey(),
     totals: { calories: 0, proteinGrams: 0, carbGrams: 0, fatGrams: 0, fiberGrams: 0 },
     byMeal: {},
     entries: [],

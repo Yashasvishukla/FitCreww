@@ -15,7 +15,7 @@ FitCrew intentionally does not treat a client payment as a payment directly to a
 
 1. The coach opens **Money** and selects the client's active subscription.
 2. The coach starts a payment for the subscription amount. The standard flow opens Razorpay checkout; a local development-only mock checkout is also supported.
-3. FitCrew creates a **pending client-subscription payment**. Its parties are:
+3. FitCrew creates a **pending client-subscription payment**. Closing checkout leaves it available to resume for the same amount and installment. Its parties are:
    - **Payer:** the client
    - **Payee:** the owner/business
 4. The client completes checkout. FitCrew confirms the record only after either the verified Checkout callback (including a server-side captured-payment fetch) or a signed `payment.captured` webhook. An owner cannot substitute a UTR or screenshot to confirm a Razorpay record.
@@ -56,10 +56,10 @@ Each result is stored as an immutable **commission accrual** linked to the speci
 ## 4. Owner pays the coach
 
 1. The owner opens **Earnings** and sees each coach's outstanding payable balance.
-2. The owner selects a coach, a settlement period, and a payout method (UPI, QR, phone, or other).
-3. FitCrew creates a draft **settlement** containing all confirmed, unsettled accruals for that coach in the selected period. It also creates a pending `coach_payout` payment from the owner to the coach.
+2. The owner chooses a coach and transfer method. FitCrew previews the earnings, adjustments and exact amount included in the selected dates.
+3. The owner prepares the payout from the review. FitCrew reserves the displayed accruals in a draft **settlement** and creates a pending `coach_payout` record. If the included earnings change before preparation, the owner reviews the updated total.
 4. The owner sends the actual payment to the coach using the coach's saved payout handle where applicable.
-5. The owner enters the payout UTR/reference (or proof) and confirms the settlement.
+5. The owner confirms the amount was sent and records its bank reference. A reference already used for another payout in the workspace is rejected.
 6. FitCrew marks the payout as confirmed, reduces the coach-payable ledger balance, records the owner-cash outflow, marks the settlement **paid**, and generates an immutable PDF payslip.
 
 The coach can view their own earnings and payslips. The owner can view all coach payables and settlements.
@@ -67,6 +67,8 @@ The coach can view their own earnings and payslips. The owner can view all coach
 ## 5. Refunds and corrections
 
 Confirmed payments are never edited or deleted. If a client is refunded, the owner posts a separate correction linked to the original payment.
+
+Issue the refund through the provider before recording it in FitCrew. For Razorpay collections, enter the `rfnd_` ID. FitCrew checks that Razorpay processed a full INR refund for the original payment before recording the correction.
 
 - The original client payment is marked **reversed**.
 - The system creates a negative commission accrual for the next settlement.

@@ -5,7 +5,7 @@ import { z } from 'zod';
 const tenant = z.string().uuid();
 const method = z.enum(['upi', 'qr', 'phone', 'razorpay', 'other']);
 const recordSchema = z.discriminatedUnion('kind', [z.object({ kind: z.literal('client'), tenantId: tenant, subscriptionId: z.string().uuid(), amount: z.union([z.string(), z.number()]).optional(), method }), z.object({ kind: z.literal('organization'), tenantId: tenant, organizationId: z.string().uuid(), amount: z.union([z.string(), z.number()]), method })]);
-const confirmSchema = z.object({ tenantId: tenant, paymentId: z.string().uuid(), utr: z.string().optional(), proofMediaAssetId: z.string().uuid().optional() });
+const confirmSchema = z.object({ tenantId: tenant, paymentId: z.string().uuid(), utr: z.string().max(64).optional(), proofMediaAssetId: z.string().uuid().optional() }).strict();
 const correctionSchema = confirmSchema.extend({ action: z.literal('reverse'), method });
 const configSchema = z.object({ action: z.literal('config'), tenantId: tenant, refundCoachClawbackRate: z.union([z.string(), z.number()]) });
 export async function GET(request: Request) { const session = await auth(); const url = new URL(request.url); const tenantId = url.searchParams.get('tenantId'); const month = url.searchParams.get('month') ?? undefined; if (!session?.user?.id) return NextResponse.json({ error: 'Unauthorized.' }, { status: 401 }); if (!tenantId || !tenant.safeParse(tenantId).success) return NextResponse.json({ error: 'Invalid tenant.' }, { status: 400 }); try { return NextResponse.json(await getMoneyWorkspaceForUser(prisma, tenantId, session.user.id, month)); } catch (error) { return NextResponse.json({ error: cleanPaymentRecordingError(error) }, { status: 403 }); } }

@@ -16,4 +16,4 @@ Each payment flow must preserve:
 
 Manual UPI/QR/phone payment recording is legacy/manual mode. It must not become the collection path for new coach-initiated client payments. FitCrew rejects it by default in every environment; it can be enabled only for a non-production migration using the explicit `PAYMENT_COLLECTION_MODE=manual` setting. Razorpay payment records can never be manually confirmed with a UTR or proof upload.
 
-Production readiness requires real Razorpay credentials, a configured webhook secret and endpoint, webhook delivery/retry monitoring, and automated security/isolation coverage.
+Before enabling live checkout, configure live Razorpay credentials, automatic capture and a `payment.captured` webhook directed at `/api/money/razorpay/webhook`. Set `RAZORPAY_WEBHOOK_SECRET` to the matching secret, review delivery failures and retries in Razorpay, and reconcile a test-mode checkout and refund from start to finish. Mock checkout is available only outside production.

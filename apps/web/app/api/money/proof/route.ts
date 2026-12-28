@@ -12,7 +12,8 @@ export async function POST(request: Request) {
   if (!session?.user?.id) return NextResponse.json({ error: 'Unauthorized.' }, { status: 401 });
   if (tooLarge(request)) return NextResponse.json({ error: 'Upload must be no larger than 10 MB.' }, { status: 413 });
 
-  const form = await request.formData();
+  const form = await request.formData().catch(() => null);
+  if (!form) return NextResponse.json({ error: 'The proof upload could not be read.' }, { status: 400 });
   const tenantId = String(form.get('tenantId') ?? '');
   const paymentId = String(form.get('paymentId') ?? '');
   if (!uuid.test(tenantId) || !uuid.test(paymentId)) return NextResponse.json({ error: 'Invalid proof target.' }, { status: 400 });

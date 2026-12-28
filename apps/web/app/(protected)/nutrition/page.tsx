@@ -1,4 +1,5 @@
 import Link from 'next/link';
+import { nutritionDayKey } from '@fitcrew/domain';
 import { auth } from '@/auth';
 import { getClientForUser, listClientPageForUser, listNutritionForUser, prisma, type NutritionDaySummary } from '@fitcrew/db';
 import { NetworkNav } from '../network-nav';
@@ -26,7 +27,7 @@ export default async function NutritionPage({ searchParams }: { searchParams: { 
     try { nutrition = await listNutritionForUser(prisma, tenantId, session.user.id, selected.clientId); } catch { nutrition = null; }
   }
   const emptyNutrition: NutritionDaySummary = {
-    date: new Date().toISOString().slice(0, 10),
+    date: nutritionDayKey(),
     totals: { calories: 0, proteinGrams: 0, carbGrams: 0, fatGrams: 0, fiberGrams: 0 },
     byMeal: {},
     entries: [],

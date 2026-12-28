@@ -11,6 +11,12 @@ export function middleware(request: NextRequest) {
     return response;
   }
 
+  const financeApi = /^\/api\/(money|settlements)(\/|$)/.test(request.nextUrl.pathname);
+  const fetchSite = request.headers.get('sec-fetch-site');
+  if (financeApi && request.method !== 'GET' && request.method !== 'HEAD' && fetchSite && fetchSite !== 'same-origin') {
+    return NextResponse.json({ error: 'Open FitCrew directly to make this change.' }, { status: 403 });
+  }
+
   const hasSessionCookie = SESSION_COOKIE_NAMES.some((name) => request.cookies.has(name));
   if (hasSessionCookie) {
     const response = NextResponse.next();
